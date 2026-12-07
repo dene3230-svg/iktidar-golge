@@ -1,0 +1,6 @@
+{
+  "name": "İktidar Gölge",
+  "description": "Android APK ve WebView uyumlu, canlı OTA veri altyapısına sahip 2D ülke yönetimi ve derin devlet strateji oyunu.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

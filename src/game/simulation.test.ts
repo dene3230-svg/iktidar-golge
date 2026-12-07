@@ -1,0 +1,519 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import path from 'node:path';
+import {
+  advanceSimulationStep,
+  advanceTurn,
+  applyDiplomaticAction,
+  applyEventChoice,
+  applyLobbyDeal,
+  assignCommanderToUnit,
+  compareVersions,
+  constructBuildingInProvince,
+  createInitialCampaign,
+  enactGovernanceLaw,
+  evaluateOutcome,
+  executeBattlePlan,
+  executeCovertOperation,
+  executeMinistryAction,
+  formatTurnDate,
+  isEnemyArmyRevealedByRadar,
+  materializeAdmin1Province,
+  mergeArmyUnits,
+  orderArmyMove,
+  promoteCommander,
+  recruitArmyUnit,
+  recruitFromTemplate,
+  resolveMarchingArmies,
+  setArmyOrder,
+  simulateParliamentVote,
+  splitArmyUnit,
+  toggleLaw,
+  updateEconomyPolicy,
+  updateMinistryBudget,
+  upsertBattlePlan,
+} from './simulation';
+import { computeCompositionStats } from './militaryData';
+import {
+  GOVERNANCE_LAWS,
+  MINISTRY_DEPARTMENTS,
+  getInitialParliamentSeats,
+} from './governanceData';
+import {
+  decodeCompactAdmin1Dataset,
+  resolveAdmin1BaseColor,
+  type CompactAdmin1Dataset,
+} from './admin1Loader';
+import {
+  getCityTierOpacity,
+  getProvinceOpacity,
+  getVisibleCitiesForZoom,
+  isPointInPolygon,
+  lonLatToWorld,
+  screenToWorld,
+  worldToScreen,
+} from './mapEngine';
+import { clipPolygonByHalfPlane } from './worldGeometry';
+import type { LiveDataBundle } from '../types/game';
+
+function loadLiveDataFixture(): LiveDataBundle {
+  const base = path.resolve(process.cwd(), 'public/live-data');
+  const manifest = JSON.parse(fs.readFileSync(path.join(base, 'version.json'), 'utf-8'));
+  const countries = JSON.parse(fs.readFileSync(path.join(base, 'countries.json'), 'utf-8')).countries;
+  const cities = JSON.parse(fs.readFileSync(path.join(base, 'cities.json'), 'utf-8')).cities;
+  const events = JSON.parse(fs.readFileSync(path.join(base, 'events.json'), 'utf-8')).events;
+  const config = JSON.parse(fs.readFileSync(path.join(base, 'config.json'), 'utf-8'));
+
+  return {
+    manifest,
+    countries,
+    cities,
+    events,
+    config,
+    source: 'bundled-offline',
+    syncedAt: '2026-12-07T00:00:00Z',
+  };
+}
+
+test('OTA semver comparison handles v2.0.0 upgrades cleanly', () => {
+  assert.equal(compareVersions('2.0.0', '1.0.0'), 1);
+  assert.equal(compareVersions('v2.1.0', '2.0.9'), 1);
+  assert.equal(compareVersions('2.0.0', '2.0.0'), 0);
+  assert.equal(compareVersions('1.9.9', '2.0.0'), -1);
+});
+
+test('Zoom Culling and Voronoi half-plane clipping produce watertight province subdivisions', () => {
+  const bundle = loadLiveDataFixture();
+  const viewport = { width: 1440, height: 900 };
+  const [turX, turY] = lonLatToWorld(32.85, 39.93);
+
+  assert.equal(getProvinceOpacity(1.5), 0);
+  assert.ok(getProvinceOpacity(3.2) > 0.4);
+  assert.equal(getProvinceOpacity(4.2), 1);
+  assert.equal(getCityTierOpacity(1, 1.0), 1);
+  assert.equal(getCityTierOpacity(3, 1.5), 0);
+
+  const tacticalMarkers = getVisibleCitiesForZoom(
+    bundle.cities,
+    { x: turX, y: turY, zoom: 4.5 },
+    viewport
+  );
+  assert.ok(tacticalMarkers.some((m) => m.city.id === 'polatli'));
+  assert.ok(tacticalMarkers.some((m) => m.city.id === 'bolu'));
+
+  // Square [0..10, 0..10] clipped by half-plane x <= 5 yields [0..5, 0..10]
+  const square: [number, number][] = [
+    [0, 0],
+    [10, 0],
+    [10, 10],
+    [0, 10],
+  ];
+  const clipped = clipPolygonByHalfPlane(square, 5, 5, 1, 0);
+  assert.equal(clipped.length, 4);
+  assert.ok(clipped.every(([x]) => x <= 5.0001));
+
+  // Roundtrip projection check
+  const camera = { x: turX, y: turY, zoom: 3.5 };
+  const [sx, sy] = worldToScreen(turX, turY, camera, viewport);
+  const [bx, by] = screenToWorld(sx, sy, camera, viewport);
+  assert.ok(Math.abs(bx - turX) < 1e-6);
+  assert.ok(Math.abs(by - turY) < 1e-6);
+  assert.equal(isPointInPolygon(2, 5, clipped), true);
+});
+
+test('2026 campaign creation, building construction, unit recruitment, army marching and combat capture', () => {
+  const bundle = loadLiveDataFixture();
+  let state = createInitialCampaign(bundle, 'TUR');
+
+  assert.equal(state.countries.TUR.leaderName, 'Recep Tayyip Erdoğan');
+  assert.equal(state.countries.USA.leaderName, 'Donald Trump');
+  assert.equal(state.countries.DEU.leaderName, 'Friedrich Merz');
+  assert.equal(formatTurnDate(state.year, state.month, state.day), '15 Şubat 2026');
+
+  // Construct factory in Ankara
+  const factory = bundle.config.buildings[0];
+  const ankaraBuildingsBefore = state.cities.ankara.buildings?.length ?? 0;
+  const bRes = constructBuildingInProvince(state, 'ankara', factory);
+  assert.equal(bRes.ok, true);
+  state = bRes.next;
+  assert.equal(state.cities.ankara.buildings?.length, ankaraBuildingsBefore + 1);
+
+  // Recruit armored brigade in Ankara
+  const armor = bundle.config.unitTypes[1];
+  const recRes = recruitArmyUnit(state, 'ankara', armor);
+  assert.equal(recRes.ok, true);
+  state = recRes.next;
+  const ankaraArmy = state.armies.find((a) => a.provinceId === 'ankara' && a.countryId === 'TUR');
+  assert.ok(ankaraArmy && ankaraArmy.strength >= 52);
+
+  // Peaceful invasion of foreign province must be strictly blocked before formal War Declaration
+  const blockedMove = orderArmyMove(state, ankaraArmy!.id, 'athens');
+  assert.equal(blockedMove.ok, false);
+  assert.notEqual(state.relations.GRC.status, 'war');
+  assert.equal(state.cities.athens.countryId, 'GRC');
+
+  // Fabricate Casus Belli against Greece, then formally Declare War
+  const cbRes = applyDiplomaticAction(state, 'GRC', 'fabricate_cb');
+  assert.equal(cbRes.ok, true);
+  state = cbRes.next;
+  assert.equal(state.relations.GRC.casusBelli, true);
+
+  const stabilityBeforeWar = state.countries.TUR.stability;
+  const warRes = applyDiplomaticAction(state, 'GRC', 'war');
+  assert.equal(warRes.ok, true);
+  state = warRes.next;
+  assert.equal(state.relations.GRC.status, 'war');
+  assert.equal(state.countries.TUR.stability, stabilityBeforeWar);
+
+  // Now marching strong Turkish army to capture Athens succeeds
+  const moveRes = orderArmyMove(state, ankaraArmy!.id, 'athens');
+  assert.equal(moveRes.ok, true);
+  state = moveRes.next;
+
+  state = resolveMarchingArmies(state, bundle.config, 1.0);
+  assert.equal(state.cities.athens.countryId, 'TUR');
+});
+
+test('Economy policy, diplomacy, laws, covert operations, events, and win/loss evaluation', () => {
+  const bundle = loadLiveDataFixture();
+  let state = createInitialCampaign(bundle, 'TUR');
+
+  // Economy policy update affects social groups
+  state = updateEconomyPolicy(state, { incomeTax: 36 });
+  assert.equal(state.economyPolicy.incomeTax, 36);
+
+  // Diplomacy trade pact
+  const dipRes = applyDiplomaticAction(state, 'USA', 'trade');
+  assert.equal(dipRes.ok, true);
+  state = dipRes.next;
+  assert.equal(state.relations.USA.status, 'trade');
+
+  // Toggle law & execute covert op
+  state = toggleLaw(state, 'law_defense_export');
+  assert.ok(state.activeLawIds.includes('law_defense_export'));
+
+  const op = bundle.config.covertOperations[0];
+  const opRes = executeCovertOperation(state, op, { type: 'country', id: 'GRC' }, bundle.config);
+  assert.equal(opRes.ok, true);
+  state = opRes.next;
+
+  // Advance full month: incoming event must queue in pendingEvents (zero forced popup!)
+  state = advanceTurn(state, bundle.events, bundle.config, 0);
+  assert.equal(state.turn, 2);
+  assert.equal(state.activeEvent, null);
+  assert.ok(state.pendingEvents.length >= 1);
+  const opened = { ...state, activeEvent: state.pendingEvents[0] };
+  state = applyEventChoice(opened, opened.activeEvent!.choices[0], bundle.config);
+  assert.equal(state.activeEvent, null);
+  assert.equal(state.pendingEvents.length, 0);
+
+  // Victory & Defeat checks
+  const winState = {
+    ...state,
+    countries: { ...state.countries, TUR: { ...state.countries.TUR, shadowInfluence: 92, stability: 70 } },
+  };
+  assert.equal(evaluateOutcome(winState, bundle.config).outcome, 'victory');
+
+  const loseState = {
+    ...state,
+    countries: { ...state.countries, TUR: { ...state.countries.TUR, stability: 5 } },
+  };
+  assert.equal(evaluateOutcome(loseState, bundle.config).outcome, 'defeat');
+});
+
+test('Global Natural Earth Admin-1 dataset includes all 81 Turkish provinces, 51 US states/DC, and materializes worldwide provinces cleanly', () => {
+  const admin1Path = path.resolve(process.cwd(), 'public/live-data/world-admin1.json');
+  const raw = JSON.parse(fs.readFileSync(admin1Path, 'utf-8')) as CompactAdmin1Dataset;
+  const shapes = decodeCompactAdmin1Dataset(raw);
+
+  assert.ok(shapes.length >= 4000, `Expected >=4000 global Admin-1 provinces, got ${shapes.length}`);
+
+  const turkeyProvinces = shapes.filter((p) => p.countryIso3 === 'TUR');
+  assert.equal(turkeyProvinces.length, 81, 'All 81 provinces of Turkey must be present');
+
+  const turNames = new Set(turkeyProvinces.map((p) => p.name));
+  for (const required of ['Isparta', 'Muğla', 'Denizli', 'Antalya', 'İstanbul', 'Ankara', 'Van', 'Trabzon']) {
+    assert.ok(turNames.has(required), `Missing required Turkish province: ${required}`);
+  }
+
+  const usStates = shapes.filter((p) => p.countryIso3 === 'USA');
+  assert.equal(usStates.length, 51, 'All 50 US states + DC must be present');
+
+  // Materialize Isparta in Turkey and a non-major world province (e.g., Iraq / Baghdad or any IRQ province)
+  const bundle = loadLiveDataFixture();
+  const state = createInitialCampaign(bundle, 'TUR');
+
+  const isparta = turkeyProvinces.find((p) => p.name === 'Isparta')!;
+  const matTur = materializeAdmin1Province(state, {
+    id: isparta.id,
+    name: isparta.name,
+    countryIso3: isparta.countryIso3,
+    countryIso2: isparta.countryIso2,
+    countryName: isparta.countryName,
+    lon: isparta.lon,
+    lat: isparta.lat,
+    area: isparta.area,
+    baseColor: resolveAdmin1BaseColor(isparta.countryIso3),
+  });
+  assert.equal(matTur.next.cities[matTur.cityId].name, 'Isparta');
+  assert.equal(matTur.next.cities[matTur.cityId].countryId, 'TUR');
+
+  const iraqProv = shapes.find((p) => p.countryIso3 === 'IRQ')!;
+  const matIrq = materializeAdmin1Province(matTur.next, {
+    id: iraqProv.id,
+    name: iraqProv.name,
+    countryIso3: iraqProv.countryIso3,
+    countryIso2: iraqProv.countryIso2,
+    countryName: iraqProv.countryName,
+    lon: iraqProv.lon,
+    lat: iraqProv.lat,
+    area: iraqProv.area,
+    baseColor: resolveAdmin1BaseColor(iraqProv.countryIso3),
+  });
+  assert.ok(matIrq.next.countries.IRQ, 'Parent minor country IRQ should be lazily created');
+  assert.equal(matIrq.next.relations.IRQ.status, 'neutral');
+
+  // Marching into newly materialized foreign province must still enforce War Declaration rule
+  const turArmy = matIrq.next.armies.find((a) => a.countryId === 'TUR')!;
+  const blocked = orderArmyMove(matIrq.next, turArmy.id, matIrq.cityId);
+  assert.equal(blocked.ok, false);
+});
+
+test('State Governance & TBMM Legislation: 40 laws, 600-seat roll-call voting, opposition lobbying, and decree enactment', () => {
+  const bundle = loadLiveDataFixture();
+  let state = createInitialCampaign(bundle, 'TUR');
+
+  // Verify 40 laws spanning all 6 categories
+  assert.equal(GOVERNANCE_LAWS.length, 40);
+  const categories = new Set(GOVERNANCE_LAWS.map((l) => l.category));
+  assert.equal(categories.size, 6);
+
+  // Verify Turkey starts with exact 600-seat TBMM distribution
+  const seats = getInitialParliamentSeats(state.countries.TUR);
+  const seatTotal = seats.reduce((sum, p) => sum + p.seats, 0);
+  assert.equal(seatTotal, 600);
+
+  // Enact a Presidential Decree directly without parliamentary vote
+  const decree = GOVERNANCE_LAWS.find((l) => l.method === 'decree')!;
+  assert.ok(decree, 'At least one Presidential Decree must exist');
+  const decRes = enactGovernanceLaw(state, decree);
+  assert.equal(decRes.ok, true);
+  state = decRes.next;
+  assert.ok(state.enactedGovernanceLaws?.includes(decree.id));
+
+  // Constitutional amendment requires 360/600 and should initially fail without lobbying
+  const constLaw = GOVERNANCE_LAWS.find((l) => l.id === 'gov_constitutional_amendment')!;
+  assert.ok(constLaw);
+  const initialVote = simulateParliamentVote(state, constLaw, []);
+  assert.equal(initialVote.totalSeats, 600);
+  assert.equal(initialVote.requiredYes, 360);
+  assert.equal(initialVote.passed, false);
+
+  // Attempting to enact failed bill must be rejected
+  const rejectedEnact = enactGovernanceLaw(state, constLaw, initialVote);
+  assert.equal(rejectedEnact.ok, false);
+
+  // Apply opposition lobbying deals and re-vote until threshold is met
+  const deal1 = applyLobbyDeal(state, 'amendment_compromise');
+  assert.equal(deal1.ok, true);
+  state = deal1.next;
+
+  const deal2 = applyLobbyDeal(state, 'budget_concession');
+  assert.equal(deal2.ok, true);
+  state = deal2.next;
+
+  const boostedVote = simulateParliamentVote(state, constLaw, [
+    'amendment_compromise',
+    'budget_concession',
+  ]);
+  assert.ok(boostedVote.yesTotal > initialVote.yesTotal, 'Lobbying must increase Yes votes');
+  assert.equal(boostedVote.passed, true);
+
+  const enactedRes = enactGovernanceLaw(state, constLaw, boostedVote);
+  assert.equal(enactedRes.ok, true);
+  state = enactedRes.next;
+  assert.ok(state.enactedGovernanceLaws?.includes(constLaw.id));
+});
+
+test('10-Ministry Command Center: Interior agencies, budget allocation, and concrete ministry operations', () => {
+  const bundle = loadLiveDataFixture();
+  let state = createInitialCampaign(bundle, 'TUR');
+
+  assert.equal(MINISTRY_DEPARTMENTS.length, 10);
+  const interior = MINISTRY_DEPARTMENTS.find((m) => m.id === 'interior')!;
+  assert.ok(interior);
+  assert.ok(interior.subUnits.some((a) => a.name.includes('Emniyet')));
+  assert.ok(interior.subUnits.some((a) => a.name.includes('Jandarma')));
+  assert.ok(interior.subUnits.some((a) => a.name.includes('Sahil Güvenlik')));
+
+  const secBefore = state.nationalIndices?.internalSecurity ?? 70;
+  const crimeOp = interior.actions.find((a) => a.id === 'int_op_crime')!;
+  assert.ok(crimeOp);
+  const opRes = executeMinistryAction(state, crimeOp);
+  assert.equal(opRes.ok, true);
+  state = opRes.next;
+  assert.ok((state.nationalIndices?.internalSecurity ?? 0) > secBefore);
+
+  const armorBuy = interior.actions.find((a) => a.id === 'int_buy_armor_uav')!;
+  assert.ok(armorBuy);
+  const lvlBefore = state.ministryLevels?.interior ?? 1;
+  const buyRes = executeMinistryAction(state, armorBuy);
+  assert.equal(buyRes.ok, true);
+  state = buyRes.next;
+  assert.ok((state.ministryLevels?.interior ?? 0) > lvlBefore);
+
+  state = updateMinistryBudget(state, 'interior', 92);
+  assert.equal(state.ministryBudgets?.interior, 92);
+});
+
+test('Foreign Country HOI4 Diplomacy: improve_relations and establish_intel actions update state', () => {
+  const bundle = loadLiveDataFixture();
+  let state = createInitialCampaign(bundle, 'TUR');
+
+  const relBefore = state.relations.GRC.score;
+  const impRes = applyDiplomaticAction(state, 'GRC', 'improve_relations');
+  assert.equal(impRes.ok, true);
+  state = impRes.next;
+  assert.equal(state.relations.GRC.score, Math.min(100, relBefore + 14));
+
+  const intelBefore = state.relations.GRC.intelNetworkLevel ?? 0;
+  const intelRes = applyDiplomaticAction(state, 'GRC', 'establish_intel');
+  assert.equal(intelRes.ok, true);
+  state = intelRes.next;
+  assert.equal(state.relations.GRC.intelNetworkLevel, intelBefore + 25);
+});
+
+test('TSK 4-Tier Military Hierarchy, Division Designer, Split/Merge, and Kışla recruitment bonus', () => {
+  const bundle = loadLiveDataFixture();
+  let state = createInitialCampaign(bundle, 'TUR');
+
+  // Verify authentic 4-tier Turkish Order of Battle
+  const turArmies = state.armies.filter((a) => a.countryId === 'TUR');
+  assert.ok(turArmies.some((a) => a.echelon === 'army' && a.name.includes('1. Ordu')));
+  assert.ok(turArmies.some((a) => a.echelon === 'army' && a.name.includes('Ege Ordusu')));
+  assert.ok(turArmies.some((a) => a.echelon === 'corps' && a.name.includes('7. Kolordu')));
+  assert.ok(turArmies.some((a) => a.echelon === 'division' && a.name.includes('3. Piyade Tümeni')));
+  assert.ok(turArmies.some((a) => a.echelon === 'brigade' && a.name.includes('Komando')));
+
+  // Division Designer stats respond dynamically to Tank, Artillery, and Logistics battalions
+  const baseStats = computeCompositionStats(
+    'brigade',
+    { infantry_bn: 2, tank_bn: 0, artillery_bn: 1, uav_co: 1, aa_bn: 1, logistics_co: 1 },
+    null
+  );
+  const heavyStats = computeCompositionStats(
+    'brigade',
+    { infantry_bn: 2, tank_bn: 3, artillery_bn: 2, uav_co: 1, aa_bn: 1, logistics_co: 1 },
+    null
+  );
+  const logiStats = computeCompositionStats(
+    'brigade',
+    { infantry_bn: 2, tank_bn: 3, artillery_bn: 2, uav_co: 1, aa_bn: 1, logistics_co: 3 },
+    null
+  );
+  assert.ok(heavyStats.firepower > baseStats.firepower);
+  assert.ok(heavyStats.armor > baseStats.armor);
+  assert.ok(heavyStats.supplyUse > baseStats.supplyUse);
+  assert.ok(logiStats.supplyUse < heavyStats.supplyUse);
+
+  // Split Division -> 2 Brigades, then Merge 2 Brigades -> 1 Division
+  const division = turArmies.find((a) => a.echelon === 'division')!;
+  const countBeforeSplit = state.armies.length;
+  const splitRes = splitArmyUnit(state, division.id);
+  assert.equal(splitRes.ok, true);
+  state = splitRes.next;
+  assert.equal(state.armies.length, countBeforeSplit + 1);
+
+  const splitBrigades = state.armies.filter((a) => a.id.startsWith(`${division.id}-`));
+  assert.equal(splitBrigades.length, 2);
+  assert.equal(splitBrigades[0].echelon, 'brigade');
+
+  const mergeRes = mergeArmyUnits(state, splitBrigades[0].id, splitBrigades[1].id);
+  assert.equal(mergeRes.ok, true);
+  state = mergeRes.next;
+  assert.equal(state.armies.length, countBeforeSplit);
+  assert.equal(
+    state.armies.find((a) => a.id === splitBrigades[0].id)?.echelon,
+    'division'
+  );
+
+  // Recruit from template in Ankara (which starts with b_barracks_training -> -15% cost & veteran XP 35)
+  assert.ok(state.cities.ankara.buildings?.includes('b_barracks_training'));
+  const tpl = state.divisionTemplates[0];
+  const recRes = recruitFromTemplate(state, 'ankara', tpl.id, null);
+  assert.equal(recRes.ok, true);
+  state = recRes.next;
+  const recruited = state.armies.find((a) => a.id === recRes.unitId)!;
+  assert.ok(recruited);
+  assert.equal(recruited.experience, 35);
+  assert.equal(recruited.morale, 94);
+});
+
+test('Ranked Commanders (rank enforcement + XP promotion), Tactical Orders, HOI4 Battle Plans, and Radar Fog of War', () => {
+  const bundle = loadLiveDataFixture();
+  let state = createInitialCampaign(bundle, 'TUR');
+
+  // Rank enforcement: Tuğgeneral cannot command an Ordu, but CAN command a Tugay
+  const brigadier = state.commanders.find((c) => c.rank === 'brigadier')!;
+  const firstArmy = state.armies.find((a) => a.countryId === 'TUR' && a.echelon === 'army')!;
+  const brigade = state.armies.find((a) => a.countryId === 'TUR' && a.echelon === 'brigade')!;
+
+  const blockedAssign = assignCommanderToUnit(state, brigadier.id, firstArmy.id);
+  assert.equal(blockedAssign.ok, false);
+
+  const okAssign = assignCommanderToUnit(state, brigadier.id, brigade.id);
+  assert.equal(okAssign.ok, true);
+  state = okAssign.next;
+
+  // Promote eligible officer (XP >= 100) from Tuğgeneral -> Tümgeneral
+  const promotable = state.commanders.find((c) => c.rank === 'brigadier' && c.xp >= 100)!;
+  assert.ok(promotable, 'Starter pool must include at least one promotion-ready officer');
+  const promoRes = promoteCommander(state, promotable.id);
+  assert.equal(promoRes.ok, true);
+  state = promoRes.next;
+  assert.equal(
+    state.commanders.find((c) => c.id === promotable.id)?.rank,
+    'major_general'
+  );
+
+  // Peacetime Tactical Orders: border_patrol & entrench accumulate effects across simulation ticks
+  const orderRes = setArmyOrder(state, brigade.id, 'entrench');
+  assert.equal(orderRes.ok, true);
+  state = orderRes.next;
+  state = advanceSimulationStep(state, bundle.events, bundle.config, 10);
+  const entrenchedUnit = state.armies.find((a) => a.id === brigade.id)!;
+  assert.ok(entrenchedUnit.entrenchment > 0, 'Entrenchment order must build fortification bonus');
+
+  // Draw HOI4 Battle Plan for Ege Ordusu targeting Athens
+  const egeArmy = state.armies.find((a) => a.countryId === 'TUR' && a.name.includes('Ege'))!;
+  state = upsertBattlePlan(state, egeArmy.id, { frontlineProvinceId: 'izmir' });
+  state = upsertBattlePlan(state, egeArmy.id, { targetProvinceId: 'athens' });
+  const plan = state.battlePlans.find((p) => p.armyId === egeArmy.id)!;
+  assert.ok(plan);
+  assert.deepEqual(plan.frontlineProvinceIds, ['izmir']);
+  assert.deepEqual(plan.targetProvinceIds, ['athens']);
+
+  // Executing battle plan MUST be blocked before formal War Declaration
+  const blockedPlan = executeBattlePlan(state, plan.id);
+  assert.equal(blockedPlan.ok, false);
+
+  // After Casus Belli + War Declaration, executing battle plan dispatches the army!
+  state = applyDiplomaticAction(state, 'GRC', 'fabricate_cb').next;
+  state = applyDiplomaticAction(state, 'GRC', 'war').next;
+  const execPlan = executeBattlePlan(state, plan.id);
+  assert.equal(execPlan.ok, true);
+  state = execPlan.next;
+  assert.equal(state.armies.find((a) => a.id === egeArmy.id)?.targetProvinceId, 'athens');
+
+  // Radar Fog of War: distant foreign army (e.g. USA/CHN) starts hidden until intel network >= 25%
+  const distantEnemy = state.armies.find((a) => a.countryId === 'USA' || a.countryId === 'CHN')!;
+  assert.ok(distantEnemy);
+  assert.equal(isEnemyArmyRevealedByRadar(state, distantEnemy), false);
+  const intelBoost = applyDiplomaticAction(state, distantEnemy.countryId, 'establish_intel');
+  assert.equal(intelBoost.ok, true);
+  assert.equal(isEnemyArmyRevealedByRadar(intelBoost.next, distantEnemy), true);
+});
+
+
+

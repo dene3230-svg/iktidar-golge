@@ -1,0 +1,23 @@
+{
+  "appId": "com.iktidargolge.app",
+  "appName": "İktidar Gölge",
+  "webDir": "dist",
+  "bundledWebRuntime": false,
+  "server": {
+    "androidScheme": "https",
+    "cleartext": false
+  },
+  "android": {
+    "backgroundColor": "#090b0f",
+    "allowMixedContent": false,
+    "captureInput": true,
+    "webContentsDebuggingEnabled": false
+  },
+  "plugins": {
+    "SplashScreen": {
+      "launchShowDuration": 1200,
+      "backgroundColor": "#090b0f",
+      "showSpinner": false
+    }
+  }
+}

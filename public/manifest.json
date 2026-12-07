@@ -1,0 +1,11 @@
+{
+  "name": "İktidar Gölge",
+  "short_name": "İktidar Gölge",
+  "description": "2D Ülke Yönetimi ve Derin Devlet Strateji Oyunu",
+  "start_url": "/",
+  "display": "fullscreen",
+  "orientation": "landscape",
+  "background_color": "#090b0f",
+  "theme_color": "#090b0f",
+  "lang": "tr"
+}

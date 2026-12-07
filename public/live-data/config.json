@@ -1,0 +1,231 @@
+{
+  "schemaVersion": 2,
+  "startingYear": 2026,
+  "startingMonth": 2,
+  "startingDay": 15,
+  "turnMonthsStep": 1,
+  "defaultCountryId": "TUR",
+  "baseTaxMultiplier": 0.014,
+  "shadowUpkeepFactor": 0.12,
+  "victoryConditions": {
+    "minShadowInfluence": 90,
+    "minStability": 65,
+    "label": "Gölge Hegemonyası"
+  },
+  "defeatConditions": {
+    "maxCollapseStability": 10,
+    "minBankruptTreasury": -500,
+    "label": "Rejim Çöküşü"
+  },
+  "buildings": [
+    {
+      "id": "b_radar_tower",
+      "name": "Sınır Gözetleme Kulesi ve Radar",
+      "category": "military",
+      "iconKey": "radar",
+      "cost": 160,
+      "taxBonus": 0,
+      "manpowerBonus": 80,
+      "techBonus": 0.15,
+      "intelBonus": 0.65,
+      "defenseBonus": 3,
+      "radarRange": 2,
+      "description": "Komşu şehirlerdeki düşman birliklerinin sayısını ve hareketlerini sis perdesini kaldırarak anlık gösterir."
+    },
+    {
+      "id": "b_supply_hub",
+      "name": "Askeri İkmal ve Lojistik Merkezi",
+      "category": "military",
+      "iconKey": "supply",
+      "cost": 190,
+      "taxBonus": 0.04,
+      "manpowerBonus": 120,
+      "techBonus": 0,
+      "intelBonus": 0,
+      "defenseBonus": 2,
+      "supplyBonus": 45,
+      "description": "Çevredeki birliklerin mühimmat ve yakıt ikmalini sağlar; büyük orduların ikmalsizlikten yıpranmasını önler."
+    },
+    {
+      "id": "b_barracks_training",
+      "name": "Kışla ve Eğitim Merkezi",
+      "category": "military",
+      "iconKey": "barracks",
+      "cost": 170,
+      "taxBonus": 0,
+      "manpowerBonus": 820,
+      "techBonus": 0.05,
+      "intelBonus": 0,
+      "defenseBonus": 4,
+      "description": "Şehirde yeni tugay ve tümen basım hızını artırır; birliklerin yüksek tecrübe ve moralle çıkmasını sağlar."
+    },
+    {
+      "id": "b_airbase_uav",
+      "name": "Hava Üssü / SİHA Filo Merkezi",
+      "category": "military",
+      "iconKey": "airbase",
+      "cost": 260,
+      "taxBonus": 0,
+      "manpowerBonus": 150,
+      "techBonus": 0.25,
+      "intelBonus": 0.4,
+      "defenseBonus": 5,
+      "casBonus": 18,
+      "description": "Bölgeye SİHA ve savaş uçağı filosu konuşlandırarak kara birliklerine +%18 yakın hava desteği (CAS) verir."
+    },
+    {
+      "id": "b_aa_fortress",
+      "name": "Hava Savunma Bataryası ve Tahkimat",
+      "category": "military",
+      "iconKey": "fortress",
+      "cost": 230,
+      "taxBonus": 0,
+      "manpowerBonus": 100,
+      "techBonus": 0.1,
+      "intelBonus": 0,
+      "defenseBonus": 15,
+      "description": "Şehri düşman hava saldırılarına ve kara işgaline karşı ağır savunma kalkanıyla korur."
+    },
+    { "id": "b_factory", "name": "Sanayi Fabrikası", "category": "civilian", "iconKey": "factory", "cost": 180, "taxBonus": 0.18, "manpowerBonus": 120, "techBonus": 0.1, "intelBonus": 0, "defenseBonus": 0, "description": "Bölgesel vergi geliri ve üretim gücünü artırır." },
+    { "id": "b_tech_hub", "name": "Teknoloji Üssü", "category": "civilian", "iconKey": "tech", "cost": 240, "taxBonus": 0.08, "manpowerBonus": 0, "techBonus": 0.65, "intelBonus": 0.2, "defenseBonus": 0, "description": "Aylık teknoloji ve Ar-Ge üretimini hızlandırır." },
+    { "id": "b_intel_center", "name": "İstihbarat Merkezi", "category": "civilian", "iconKey": "intel", "cost": 220, "taxBonus": 0, "manpowerBonus": 0, "techBonus": 0.15, "intelBonus": 0.9, "defenseBonus": 1, "description": "Gölge operasyon puanı üretir ve isyan riskini düşürür." },
+    { "id": "b_port", "name": "Stratejik Liman / Lojistik", "category": "civilian", "iconKey": "port", "cost": 200, "taxBonus": 0.22, "manpowerBonus": 180, "techBonus": 0.1, "intelBonus": 0.1, "defenseBonus": 1, "supplyBonus": 20, "description": "Ticaret hacmini ve birlik sevkiyat hızını artırır." }
+  ],
+  "unitTypes": [
+    { "id": "infantry", "name": "Piyade Tümeni", "costGold": 120, "costManpower": 3000, "power": 12, "description": "Ekonomik ve dengeli ana muharebe birliği." },
+    { "id": "armor", "name": "Zırhlı Tugay", "costGold": 260, "costManpower": 4500, "power": 26, "description": "Düzlük arazide yüksek yarma ve taarruz gücü." },
+    { "id": "air", "name": "Hava Filosu", "costGold": 340, "costManpower": 2200, "power": 34, "description": "Uzun menzilli hava üstünlüğü ve hassas darbe desteği." },
+    { "id": "navy", "name": "Deniz Görev Gücü", "costGold": 310, "costManpower": 3500, "power": 30, "description": "Sahil ablukası ve deniz aşırı harekât kapasitesi." },
+    { "id": "cyber", "name": "Siber & Özel Harekât", "costGold": 220, "costManpower": 1200, "power": 22, "description": "Düşman savunma bonuslarını kıran asimetrik seçkin birlik." }
+  ],
+  "covertOperations": [
+    {
+      "id": "op_disinfo",
+      "name": "Dezenformasyon Kampanyası",
+      "description": "Hedef ülkede kamuoyu algısını yönlendirip siyasi istikrarı sarsar.",
+      "costTreasury": 95,
+      "costIntel": 8,
+      "targetShadowDelta": 10,
+      "targetStabilityDelta": -9,
+      "playerShadowDelta": 4,
+      "playerIntelDelta": 2,
+      "playerStabilityDelta": 0
+    },
+    {
+      "id": "op_fund_opp",
+      "name": "Muhalefeti Fonla",
+      "description": "Hedef ülkedeki muhalefet bloklarını gizli fonlarla güçlendirir.",
+      "costTreasury": 140,
+      "costIntel": 10,
+      "targetShadowDelta": 13,
+      "targetStabilityDelta": -11,
+      "playerShadowDelta": 5,
+      "playerIntelDelta": 1,
+      "playerStabilityDelta": 0
+    },
+    {
+      "id": "op_cyber_strike",
+      "name": "Siber Altyapı Saldırısı",
+      "description": "Hedefin enerji ve bankacılık sistemlerini geçici olarak felç eder.",
+      "costTreasury": 120,
+      "costIntel": 12,
+      "targetShadowDelta": 9,
+      "targetStabilityDelta": -8,
+      "playerShadowDelta": 4,
+      "playerIntelDelta": 3,
+      "playerStabilityDelta": -1
+    },
+    {
+      "id": "op_coup_plot",
+      "name": "Darbe ve Bürokratik Sızma",
+      "description": "Yüksek riskli derin devlet operasyonu: hedef rejimin istikrarına ağır darbe vurur.",
+      "costTreasury": 280,
+      "costIntel": 18,
+      "targetShadowDelta": 20,
+      "targetStabilityDelta": -18,
+      "playerShadowDelta": 8,
+      "playerIntelDelta": -3,
+      "playerStabilityDelta": -2
+    },
+    {
+      "id": "op_counter_intel",
+      "name": "Karşı İstihbarat Ağı",
+      "description": "İçerideki yabancı ajanları tasfiye eder ve istihbarat puanını yükseltir.",
+      "costTreasury": 85,
+      "costIntel": 0,
+      "targetShadowDelta": 4,
+      "targetStabilityDelta": 5,
+      "playerShadowDelta": 2,
+      "playerIntelDelta": 12,
+      "playerStabilityDelta": 3
+    }
+  ],
+  "laws": [
+    {
+      "id": "law_press_control",
+      "name": "Basın ve Medya Düzenlemesi",
+      "category": "Medya",
+      "description": "Kriz dönemlerinde medya yayın politikasını merkezi koordinasyona bağlar.",
+      "monthlyTreasury": -12,
+      "monthlyStability": 2,
+      "monthlyShadow": 3,
+      "monthlyIntel": 1,
+      "monthlySupport": -3
+    },
+    {
+      "id": "law_migration_strict",
+      "name": "Sıkı Sınır ve Göçmen Politikası",
+      "category": "İç Güvenlik",
+      "description": "Sınır geçişlerini sıkılaştırır, demografik kontrolü güçlendirir.",
+      "monthlyTreasury": -18,
+      "monthlyStability": 3,
+      "monthlyShadow": 1,
+      "monthlyIntel": 1,
+      "monthlySupport": 4
+    },
+    {
+      "id": "law_social_media",
+      "name": "Sosyal Medya ve İnternet Denetimi",
+      "category": "Siber",
+      "description": "Dijital platformlarda ulusal veri temsilciliği ve anlık içerik kontrolü sağlar.",
+      "monthlyTreasury": -10,
+      "monthlyStability": 1,
+      "monthlyShadow": 3,
+      "monthlyIntel": 3,
+      "monthlySupport": -4
+    },
+    {
+      "id": "law_conscription",
+      "name": "Zorunlu Askerlik Seferberliği",
+      "category": "Savunma",
+      "description": "İnsan gücü rezervini hızla artırır ancak genç seçmen memnuniyetini zorlar.",
+      "monthlyTreasury": -24,
+      "monthlyStability": 1,
+      "monthlyShadow": 1,
+      "monthlyIntel": 0,
+      "monthlySupport": -3
+    },
+    {
+      "id": "law_ohal",
+      "name": "Olağanüstü Hal (OHAL) Yetkisi",
+      "category": "Derin Devlet",
+      "description": "Hızlı kararname ve örtülü operasyon yetkisi açar; dış piyasalarda risk primi doğurur.",
+      "monthlyTreasury": -35,
+      "monthlyStability": 4,
+      "monthlyShadow": 5,
+      "monthlyIntel": 4,
+      "monthlySupport": -6
+    },
+    {
+      "id": "law_defense_export",
+      "name": "Savunma Sanayii İhracat Teşviki",
+      "category": "Ekonomi",
+      "description": "Yerli savunma şirketlerinin ihracat gelirlerini hazineye ve Ar-Ge'ye yönlendirir.",
+      "monthlyTreasury": 34,
+      "monthlyStability": 1,
+      "monthlyShadow": 1,
+      "monthlyIntel": 1,
+      "monthlySupport": 2
+    }
+  ]
+}

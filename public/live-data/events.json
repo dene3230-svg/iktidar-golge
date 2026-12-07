@@ -1,0 +1,300 @@
+{
+  "schemaVersion": 1,
+  "events": [
+    {
+      "id": "evt_energy_corridor",
+      "title": "Enerji Koridorunda Gizli Sabotaj",
+      "category": "İstihbarat",
+      "severity": "Yüksek",
+      "minTurn": 1,
+      "description": "Ana doğal gaz boru hattının kritik pompa istasyonunda kaynağı belirsiz bir siber-fiziksel arıza tespit edildi. Yabancı bir istihbarat hücresinin izi sürülüyor.",
+      "choices": [
+        {
+          "id": "silent_counter",
+          "label": "Sessiz Karşı Operasyon Başlat",
+          "summary": "Halktan gizle, derin devlet hücreleriyle sabotajcıları tasfiye et.",
+          "effects": { "treasuryDelta": -18, "stabilityDelta": 3, "shadowInfluenceDelta": 7, "intelDelta": 5, "publicSupportDelta": -2, "militaryDelta": 1 },
+          "outcomeText": "Operasyon medyaya sızmadan kapatıldı. Karşı istihbarat ağınız güçlendi."
+        },
+        {
+          "id": "public_probe",
+          "label": "Resmi Kriz Masası ve Şeffaf Soruşturma",
+          "summary": "Kamuoyunu bilgilendir, uluslararası enerji sigortasını devreye al.",
+          "effects": { "treasuryDelta": -8, "stabilityDelta": -3, "shadowInfluenceDelta": -4, "intelDelta": 2, "publicSupportDelta": 6, "militaryDelta": 0 },
+          "outcomeText": "Kamuoyu güveni yükseldi ancak piyasalar kısa süreli dalgalandı."
+        },
+        {
+          "id": "media_blame",
+          "label": "Medya Üzerinden Rakip Gücü İşaret Et",
+          "summary": "Kontrollü sızıntıyla diplomatik baskı kur ve savunma bütçesini artır.",
+          "effects": { "treasuryDelta": 10, "stabilityDelta": -2, "shadowInfluenceDelta": 5, "intelDelta": -2, "publicSupportDelta": 3, "militaryDelta": 4 },
+          "outcomeText": "Millî güvenlik vurgusu meclisten ek ödenek çıkmasını sağladı."
+        }
+      ]
+    },
+    {
+      "id": "evt_shadow_dossier",
+      "title": "Sızdırılan Bürokrasi Dosyası",
+      "category": "Medya",
+      "severity": "Kritik",
+      "minTurn": 2,
+      "description": "Bağımsız bir gazeteci ağı, yüksek yargı ve ihale komisyonları arasındaki gizli yazışmaları içeren şifreli bir arşive ulaştığını duyurdu.",
+      "choices": [
+        {
+          "id": "digital_blackout",
+          "label": "Siber Karartma ve Erişim Engeli",
+          "summary": "Veri akışını anında kes ve kaynağı teknik takibe al.",
+          "effects": { "treasuryDelta": -12, "stabilityDelta": -4, "shadowInfluenceDelta": 9, "intelDelta": 4, "publicSupportDelta": -8, "militaryDelta": 0 },
+          "outcomeText": "Arşiv yayılmadan engellendi ancak toplumsal huzursuzluk arttı."
+        },
+        {
+          "id": "controlled_purge",
+          "label": "İki Üst Düzey Bürokratı Feda Et",
+          "summary": "Temiz eller operasyonu ilan ederek krizi fırsata çevir.",
+          "effects": { "treasuryDelta": -5, "stabilityDelta": 5, "shadowInfluenceDelta": 3, "intelDelta": 1, "publicSupportDelta": 7, "militaryDelta": 0 },
+          "outcomeText": "Kriz kontrol altına alındı; yerlerine sadık kadrolar atandı."
+        }
+      ]
+    },
+    {
+      "id": "evt_currency_attack",
+      "title": "Gece Yarısı Döviz Spekülasyonu",
+      "category": "Ekonomi",
+      "severity": "Yüksek",
+      "minTurn": 2,
+      "description": "Londra ve Singapur borsalarındaki üç büyük fon, yerel para birimine karşı eşzamanlı açığa satış başlattı. Merkez Bankası acil talimat bekliyor.",
+      "choices": [
+        {
+          "id": "reserve_defense",
+          "label": "Rezerv Müdahalesi ve Likidite Kıskacı",
+          "summary": "Hazine rezervlerini kullanarak spekülatörleri terste bırak.",
+          "effects": { "treasuryDelta": -32, "stabilityDelta": 6, "shadowInfluenceDelta": 2, "intelDelta": 0, "publicSupportDelta": 4, "militaryDelta": 0 },
+          "outcomeText": "Kur saldırısı püskürtüldü, ancak devlet hazinesi ciddi kayıp verdi."
+        },
+        {
+          "id": "capital_controls",
+          "label": "Örtülü Sermaye Kısıtlaması",
+          "summary": "Bankacılık kanallarında gece yarısı işlem limitleri getir.",
+          "effects": { "treasuryDelta": 14, "stabilityDelta": -5, "shadowInfluenceDelta": 6, "intelDelta": 2, "publicSupportDelta": -4, "militaryDelta": 0 },
+          "outcomeText": "Hazine korundu fakat yabancı yatırımcı güveni zedelendi."
+        }
+      ]
+    },
+    {
+      "id": "evt_diplomatic_wiretap",
+      "title": "Büyükelçilikte Dinleme Ağı",
+      "category": "Diplomasi",
+      "severity": "Orta",
+      "minTurn": 1,
+      "description": "Başkentteki büyük bir yabancı elçiliğin çatı katında yüksek frekanslı sinyal toplama modülü tespit edildi.",
+      "choices": [
+        {
+          "id": "feed_disinfo",
+          "label": "Sistemi Kapatma, Sahte Veri Besle",
+          "summary": "Ağı fark etmemiş gibi davranıp rakibe yanıltıcı strateji planları sızdır.",
+          "effects": { "treasuryDelta": -10, "stabilityDelta": 2, "shadowInfluenceDelta": 8, "intelDelta": 9, "publicSupportDelta": 0, "militaryDelta": 0 },
+          "outcomeText": "Rakip başkent sahte istihbaratla yanlış hamle yaptı. İstihbarat skorunuz yükseldi."
+        },
+        {
+          "id": "expel_diplomats",
+          "label": "Diplomatları Sınır Dışı Et",
+          "summary": "Sert nota vererek egemenlik vurgusu yap.",
+          "effects": { "treasuryDelta": 0, "stabilityDelta": 4, "shadowInfluenceDelta": -2, "intelDelta": -1, "publicSupportDelta": 8, "militaryDelta": 2 },
+          "outcomeText": "İç kamuoyunda güçlü liderlik algısı pekişti."
+        }
+      ]
+    },
+    {
+      "id": "evt_defense_tender",
+      "title": "Gizli Savunma İhalesi ve Teknoloji Transferi",
+      "category": "İç Güvenlik",
+      "severity": "Orta",
+      "minTurn": 3,
+      "description": "Yerli İHA ve radar yazılımı geliştiren bir konsorsiyum, yüksek bütçeli ama denetim dışı hızlandırılmış fon talep ediyor.",
+      "choices": [
+        {
+          "id": "approve_black_budget",
+          "label": "Örtülü Ödenekten Tam Destek Ver",
+          "summary": "Parlamento denetimine takılmadan projeyi hızlandır.",
+          "effects": { "treasuryDelta": -24, "stabilityDelta": 2, "shadowInfluenceDelta": 6, "intelDelta": 5, "publicSupportDelta": -1, "militaryDelta": 9 },
+          "outcomeText": "Yeni nesil radar ve otonom sistemler envantere girmeye başladı."
+        },
+        {
+          "id": "standard_audit",
+          "label": "Standart Bütçe ve Sıkı Denetim",
+          "summary": "Hazineyi koru, projeyi kademeli takvime yay.",
+          "effects": { "treasuryDelta": -8, "stabilityDelta": 3, "shadowInfluenceDelta": -1, "intelDelta": 1, "publicSupportDelta": 4, "militaryDelta": 3 },
+          "outcomeText": "Maliyet disiplin altında kaldı; ilerleme daha yavaş ama sürdürülebilir."
+        }
+      ]
+    },
+    {
+      "id": "evt_port_strike",
+      "title": "Stratejik Limanlarda Genel Grev",
+      "category": "Ekonomi",
+      "severity": "Yüksek",
+      "minTurn": 3,
+      "description": "Ülkenin ihracat yükünün %60'ını taşıyan konteyner limanlarında sendikalar iş bıraktı. Tedarik zinciri 48 saat içinde kilitlenebilir.",
+      "choices": [
+        {
+          "id": "negotiate_wage",
+          "label": "Ücret Artışı ve Anlaşma İmzala",
+          "summary": "Hazine yükünü kabul et, limanları barışçıl biçimde aç.",
+          "effects": { "treasuryDelta": -22, "stabilityDelta": 7, "shadowInfluenceDelta": -2, "intelDelta": 0, "publicSupportDelta": 8, "militaryDelta": 0 },
+          "outcomeText": "İhracat yeniden başladı ve toplumsal barış güçlendi."
+        },
+        {
+          "id": "shadow_mediation",
+          "label": "Sendika Üst Yönetimiyle Kapalı Kapı Pazarlığı",
+          "summary": "Gölge arabulucularla grevi sessizce kır.",
+          "effects": { "treasuryDelta": -6, "stabilityDelta": 1, "shadowInfluenceDelta": 7, "intelDelta": 3, "publicSupportDelta": -5, "militaryDelta": 0 },
+          "outcomeText": "Limanlar hızla açıldı ancak tabanda sessiz bir öfke birikti."
+        }
+      ]
+    },
+    {
+      "id": "evt_cyber_grid",
+      "title": "Ulusal Elektrik Şebekesine Sızma Girişimi",
+      "category": "İstihbarat",
+      "severity": "Kritik",
+      "minTurn": 4,
+      "description": "Siber savunma birimleri, üç büyük metropolün trafo otomasyon yazılımlarında uyuyan bir zararlı kod tespit etti.",
+      "choices": [
+        {
+          "id": "offensive_cyber",
+          "label": "Karşı Saldırı ve Kaynak Sunucuları Çökert",
+          "summary": "Siber saldırı birimini devreye al ve caydırıcı mesaj ver.",
+          "effects": { "treasuryDelta": -15, "stabilityDelta": 4, "shadowInfluenceDelta": 8, "intelDelta": 7, "publicSupportDelta": 2, "militaryDelta": 3 },
+          "outcomeText": "Zararlı kod temizlendi ve karşı tarafın siber altyapısı ağır darbe aldı."
+        },
+        {
+          "id": "defensive_patch",
+          "label": "Yalnızca Savunma ve Şebeke İzolasyonu",
+          "summary": "Diplomatik gerilimi artırmadan sistemleri yedek hatta al.",
+          "effects": { "treasuryDelta": -10, "stabilityDelta": 5, "shadowInfluenceDelta": 1, "intelDelta": 3, "publicSupportDelta": 3, "militaryDelta": 0 },
+          "outcomeText": "Elektrik kesintisi yaşanmadan tehdit bertaraf edildi."
+        }
+      ]
+    },
+    {
+      "id": "evt_secret_summit",
+      "title": "Cenevre'de Kayıt Dışı Zirve Daveti",
+      "category": "Diplomasi",
+      "severity": "Orta",
+      "minTurn": 2,
+      "description": "Küresel bankacılık liderleri ve iki bölgesel istihbarat başkanı, resmi takvim dışında özel bir masa kurmak istiyor.",
+      "choices": [
+        {
+          "id": "attend_shadow",
+          "label": "Özel Temsilci Gönder ve Uzlaşma Ara",
+          "summary": "Kredi hatları ve istihbarat paylaşımı karşılığında esneklik göster.",
+          "effects": { "treasuryDelta": 28, "stabilityDelta": 3, "shadowInfluenceDelta": 5, "intelDelta": 4, "publicSupportDelta": -3, "militaryDelta": 0 },
+          "outcomeText": "Hazineye taze likidite girdi ve perde arkası diplomasi kanalları açıldı."
+        },
+        {
+          "id": "reject_summit",
+          "label": "Daveti Reddet ve Bağımsız Çizgiyi Koru",
+          "summary": "Hiçbir dış bloka taahhüt vermeden kendi yolunda yürü.",
+          "effects": { "treasuryDelta": -5, "stabilityDelta": 2, "shadowInfluenceDelta": 4, "intelDelta": 2, "publicSupportDelta": 6, "militaryDelta": 2 },
+          "outcomeText": "Ulusal bağımsızlık duruşu iç güvenlik bürokrasisinde destek topladı."
+        }
+      ]
+    },
+    {
+      "id": "evt_media_consortium",
+      "title": "Büyük Medya Grubu Satışa Çıktı",
+      "category": "Medya",
+      "severity": "Orta",
+      "minTurn": 3,
+      "description": "Ülkenin en yüksek tirajlı haber kanalı ve dijital yayıncı grubu borç krizine girdi. Yabancı fonlar teklif hazırlıyor.",
+      "choices": [
+        {
+          "id": "friendly_buyout",
+          "label": "Dost Sermaye Konsorsiyumunu Destekle",
+          "summary": "Kamu bankası kredisiyle yayın çizgisini stratejik olarak güvenceye al.",
+          "effects": { "treasuryDelta": -20, "stabilityDelta": 4, "shadowInfluenceDelta": 9, "intelDelta": 2, "publicSupportDelta": -2, "militaryDelta": 0 },
+          "outcomeText": "Algı yönetimi ve kriz dönemlerinde bilgi akışı üzerindeki kontrolünüz arttı."
+        },
+        {
+          "id": "free_market",
+          "label": "Piyasa Sürecine Müdahale Etme",
+          "summary": "Hazineyi koru ve medya çoğulculuğuna dokunma.",
+          "effects": { "treasuryDelta": 5, "stabilityDelta": -1, "shadowInfluenceDelta": -4, "intelDelta": 0, "publicSupportDelta": 6, "militaryDelta": 0 },
+          "outcomeText": "Demokratik algı güçlendi fakat kriz zamanlarında medya baskısı artabilir."
+        }
+      ]
+    },
+    {
+      "id": "evt_border_smuggling",
+      "title": "Sınır Hattında Kayıt Dışı Konvoy",
+      "category": "İç Güvenlik",
+      "severity": "Yüksek",
+      "minTurn": 4,
+      "description": "Gece termal kameraları, sınır bölgesinden geçen ağır zırhlı ve belgesiz bir lojistik konvoyu saptadı. İçeride yerel aktörlerin parmağı olabilir.",
+      "choices": [
+        {
+          "id": "seize_convoy",
+          "label": "Özel Harekât ile Konvoya El Koy",
+          "summary": "Tüm ağın bağlantılarını deşifre et ve devlet otoritesini göster.",
+          "effects": { "treasuryDelta": 15, "stabilityDelta": 6, "shadowInfluenceDelta": 3, "intelDelta": 6, "publicSupportDelta": 5, "militaryDelta": 2 },
+          "outcomeText": "Kaçak kaynaklara el konuldu, sınır güvenliği güçlendi."
+        },
+        {
+          "id": "track_network",
+          "label": "Konvoyu Takip Et ve Ana Patrona Ulaş",
+          "summary": "Kısa vadeli risk al, tüm uluslararası zinciri ele geçir.",
+          "effects": { "treasuryDelta": -6, "stabilityDelta": -2, "shadowInfluenceDelta": 9, "intelDelta": 10, "publicSupportDelta": -1, "militaryDelta": 0 },
+          "outcomeText": "Bölgesel gölge finans ağının tüm şifreleri elinize geçti."
+        }
+      ]
+    },
+    {
+      "id": "evt_sovereign_ai",
+      "title": "Yerli İstihbarat Yapay Zekâsı Projesi",
+      "category": "İstihbarat",
+      "severity": "Orta",
+      "minTurn": 5,
+      "description": "Üniversite ve savunma mühendisleri, finansal hareketleri ve iletişim desenlerini analiz eden yerli bir erken uyarı modeli tamamladı.",
+      "choices": [
+        {
+          "id": "deploy_full",
+          "label": "Tüm Güvenlik Birimlerine Entegre Et",
+          "summary": "Yüksek işletme maliyeti karşılığında eşsiz istihbarat üstünlüğü elde et.",
+          "effects": { "treasuryDelta": -26, "stabilityDelta": 4, "shadowInfluenceDelta": 8, "intelDelta": 11, "publicSupportDelta": -3, "militaryDelta": 2 },
+          "outcomeText": "Kriz öngörü kabiliyetiniz ve gölge ağ koordinasyonunuz sıçrama yaptı."
+        },
+        {
+          "id": "commercial_spin",
+          "label": "Sivil Ekonomi Analizine Yönlendir",
+          "summary": "Vergi kaçağını önleyip hazine gelirlerini artır.",
+          "effects": { "treasuryDelta": 24, "stabilityDelta": 3, "shadowInfluenceDelta": 1, "intelDelta": 3, "publicSupportDelta": 4, "militaryDelta": 0 },
+          "outcomeText": "Kayıt dışı ekonomi daraldı ve bütçe dengesi iyileşti."
+        }
+      ]
+    },
+    {
+      "id": "evt_central_bank_rift",
+      "title": "Ekonomi Kurmayları Arasında Çatlak",
+      "category": "Ekonomi",
+      "severity": "Orta",
+      "minTurn": 5,
+      "description": "Hazine yönetimi büyüme için kredi genişlemesi isterken, Merkez Bankası enflasyonu bastırmak için sıkılaştırma talep ediyor.",
+      "choices": [
+        {
+          "id": "tight_policy",
+          "label": "Sıkı Para Politikası ve Mali Disiplin",
+          "summary": "Kısa vadede halk desteğini zorla ama hazine ve istikrarı sağlamlaştır.",
+          "effects": { "treasuryDelta": 22, "stabilityDelta": 5, "shadowInfluenceDelta": 0, "intelDelta": 0, "publicSupportDelta": -5, "militaryDelta": 0 },
+          "outcomeText": "Bütçe açığı kapandı, kredi notu görünümü pozitife döndü."
+        },
+        {
+          "id": "growth_push",
+          "label": "Stratejik Kredi ve Yatırım Hamlesi",
+          "summary": "İstihdamı ve halk desteğini yükselt, rezerv baskısını göze al.",
+          "effects": { "treasuryDelta": -18, "stabilityDelta": 2, "shadowInfluenceDelta": 4, "intelDelta": 0, "publicSupportDelta": 9, "militaryDelta": 1 },
+          "outcomeText": "İç piyasa canlandı ve toplumsal destek belirgin biçimde arttı."
+        }
+      ]
+    }
+  ]
+}

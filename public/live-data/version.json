@@ -1,0 +1,13 @@
+{
+  "version": "2.2.0",
+  "releaseDate": "2026-02-15",
+  "minAppVersion": "2.0.0",
+  "channel": "production",
+  "changelog": "2026 gerçek Wikimedia lider portreleri, Wikipedia API anlık yedekleme, Casus Belli savaş kuralı ve GitHub canlı veri akışı eklendi.",
+  "files": {
+    "countries": "countries.json",
+    "cities": "cities.json",
+    "events": "events.json",
+    "config": "config.json"
+  }
+}
