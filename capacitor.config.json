@@ -1,8 +1,7 @@
 {
-  "appId": "com.iktidargolge.app",
+  "appId": "com.iktidargolge.game",
   "appName": "İktidar Gölge",
   "webDir": "dist",
-  "bundledWebRuntime": false,
   "server": {
     "androidScheme": "https",
     "cleartext": false
