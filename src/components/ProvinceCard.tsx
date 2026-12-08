@@ -20,14 +20,18 @@ import {
   Users,
   X,
 } from 'lucide-react';
-import {
-  ARMY_ORDER_META,
-  ECHELON_META,
-  formatPersonnel,
-} from '../game/militaryData';
+import { formatShortSoldiers } from '../game/militaryStore';
 import { CountryFlag } from './CountryFlag';
 import { TerrainBanner } from './TerrainBanner';
-import type { ArmyUnit, BuildingDef, CityData, CountryData } from '../types/game';
+import type { BuildingDef, CityData, CountryData, FrontlineArmy } from '../types/game';
+
+export interface ProvinceBorderGarrisonEntry {
+  army: FrontlineArmy;
+  soldiers: number;
+  tanks: number;
+  artillery: number;
+  airUav: number;
+}
 
 interface ProvinceCardProps {
   province: CityData;
@@ -35,11 +39,10 @@ interface ProvinceCardProps {
   isPlayerOwned: boolean;
   playerTreasury: number;
   buildingsCatalog: BuildingDef[];
-  stationedArmies: ArmyUnit[];
-  selectedArmyId: string | null;
+  borderGarrisons: ProvinceBorderGarrisonEntry[];
+  selectedCommanderArmyId: string | null;
   onConstructBuilding: (provinceId: string, building: BuildingDef) => void;
-  onSelectArmy: (armyId: string) => void;
-  onOrderMarchHere?: () => void;
+  onSelectCommanderArmy: (armyId: string) => void;
   onOpenShadowOp: () => void;
   onClose: () => void;
 }
@@ -92,19 +95,18 @@ export const ProvinceCard: React.FC<ProvinceCardProps> = ({
   isPlayerOwned,
   playerTreasury,
   buildingsCatalog,
-  stationedArmies,
-  selectedArmyId,
+  borderGarrisons,
+  selectedCommanderArmyId,
   onConstructBuilding,
-  onSelectArmy,
-  onOrderMarchHere,
+  onSelectCommanderArmy,
   onOpenShadowOp,
   onClose,
 }) => {
   const [showBuildMenu, setShowBuildMenu] = useState(false);
   const [buildFilter, setBuildFilter] = useState<'military' | 'civilian'>('military');
   const builtIds = province.buildings ?? [];
-  const primaryArmy =
-    stationedArmies.find((a) => a.id === selectedArmyId) ?? stationedArmies[0] ?? null;
+  const primaryGarrison =
+    borderGarrisons.find((g) => g.army.id === selectedCommanderArmyId) ?? borderGarrisons[0] ?? null;
 
   const militaryBuildings = buildingsCatalog.filter((b) => b.category === 'military');
   const civilianBuildings = buildingsCatalog.filter((b) => b.category !== 'military');
@@ -379,54 +381,44 @@ export const ProvinceCard: React.FC<ProvinceCardProps> = ({
             </div>
           )}
 
-          {/* Optional direct march shortcut if player has an army selected */}
-          {selectedArmyId && onOrderMarchHere && (
-            <button
-              type="button"
-              onClick={onOrderMarchHere}
-              className="mt-2 flex w-full items-center justify-center gap-1.5 rounded-[4px] border border-[#38BDF8]/70 bg-sky-950/85 py-1.5 text-xs font-semibold text-sky-100 hover:bg-sky-900 cursor-pointer"
-            >
-              <Swords className="h-3.5 w-3.5 text-[#38BDF8]" />
-              <span>Seçili Birliği Buraya Sevk Et</span>
-            </button>
-          )}
         </div>
       </section>
 
-      {/* ADJACENT STATIONED ARMY / COMMANDER MINI-CARD */}
-      {primaryArmy && (
+      {/* ADJACENT FRONTLINE BORDER GARRISON MINI-CARD */}
+      {primaryGarrison && (
         <aside
-          aria-label="Konuşlu Ordu Birimi"
-          className="pointer-events-auto hoi-panel hidden sm:flex w-[166px] flex-col overflow-hidden rounded-[8px] text-slate-100"
+          aria-label="Sınır Nöbet Garnizonu"
+          className="pointer-events-auto hoi-panel hidden sm:flex w-[172px] flex-col overflow-hidden rounded-[8px] text-slate-100"
         >
           <div className="warroom-topbar flex items-center justify-between gap-1 px-2 py-1.5">
-            <span className="truncate text-[10px] font-semibold text-[#EAB308]">
-              {ECHELON_META[primaryArmy.echelon].symbol} {ECHELON_META[primaryArmy.echelon].label}
+            <span
+              className="flex items-center gap-1 truncate text-[10px] font-semibold"
+              style={{ color: primaryGarrison.army.color }}
+            >
+              <Swords className="h-3 w-3 shrink-0" />
+              Sınır Nöbeti
             </span>
-            {stationedArmies.length > 1 && (
+            {borderGarrisons.length > 1 && (
               <span className="rounded bg-slate-800 px-1 text-[9px] font-mono-num text-sky-300">
-                +{stationedArmies.length - 1}
+                +{borderGarrisons.length - 1}
               </span>
             )}
           </div>
 
           <div className="flex flex-col items-center p-2 text-center">
             <div className="truncate w-full text-[11px] font-bold text-white">
-              {primaryArmy.name}
+              {primaryGarrison.army.armyName}
             </div>
             <div className="truncate w-full text-[9.5px] text-slate-400">
-              {primaryArmy.commanderName}
+              {primaryGarrison.army.commanderName}
             </div>
 
-            <div className="mt-1.5 flex items-center gap-1 rounded-[4px] border border-sky-400/40 bg-sky-800/80 px-2 py-0.5 font-mono-num text-[11px] font-bold text-white shadow-sm">
-              <span>{formatPersonnel(primaryArmy.personnel)} Personel</span>
+            <div className="mt-1.5 flex items-center gap-1 rounded-[4px] border border-sky-400/40 bg-sky-900/75 px-2 py-0.5 font-mono-num text-[11px] font-bold text-white shadow-sm">
+              <span>{formatShortSoldiers(primaryGarrison.soldiers)} Asker</span>
             </div>
 
-            <div
-              className="mt-1 text-[9px] font-semibold"
-              style={{ color: ARMY_ORDER_META[primaryArmy.order ?? 'idle'].accentColor }}
-            >
-              {ARMY_ORDER_META[primaryArmy.order ?? 'idle'].shortLabel}
+            <div className="mt-1 font-mono-num text-[9px] text-slate-300">
+              {primaryGarrison.tanks} Tank · {primaryGarrison.artillery} Top
             </div>
 
             {isPlayerOwned && (
@@ -434,29 +426,31 @@ export const ProvinceCard: React.FC<ProvinceCardProps> = ({
                 <button
                   type="button"
                   data-testid="province-command-army-btn"
-                  onClick={() => onSelectArmy(primaryArmy.id)}
+                  onClick={() => onSelectCommanderArmy(primaryGarrison.army.id)}
                   className={`hoi-slot w-full rounded-[4px] py-1 text-[10px] font-semibold transition-colors cursor-pointer ${
-                    selectedArmyId === primaryArmy.id
+                    selectedCommanderArmyId === primaryGarrison.army.id
                       ? 'hoi-slot-active text-sky-100'
                       : 'text-slate-200'
                   }`}
                 >
-                  {selectedArmyId === primaryArmy.id ? 'Komuta Paneli Açık' : 'Komuta Et / Emir Ver'}
+                  {selectedCommanderArmyId === primaryGarrison.army.id
+                    ? 'Komutan Seçili'
+                    : 'Komutanı Seç'}
                 </button>
-                {stationedArmies.length > 1 && (
+                {borderGarrisons.length > 1 && (
                   <div className="flex flex-wrap justify-center gap-1 pt-0.5">
-                    {stationedArmies.slice(0, 3).map((u) => (
+                    {borderGarrisons.slice(0, 3).map((g) => (
                       <button
-                        key={u.id}
+                        key={g.army.id}
                         type="button"
-                        onClick={() => onSelectArmy(u.id)}
+                        onClick={() => onSelectCommanderArmy(g.army.id)}
                         className={`rounded-[3px] border px-1.5 py-0.5 text-[9px] font-mono-num cursor-pointer ${
-                          selectedArmyId === u.id
+                          selectedCommanderArmyId === g.army.id
                             ? 'border-[#38BDF8] bg-sky-900 text-white'
                             : 'border-slate-700 bg-[#0B111E] text-slate-300'
                         }`}
                       >
-                        {ECHELON_META[u.echelon].shortCode}
+                        {g.army.armyName.split(' ')[0]}
                       </button>
                     ))}
                   </div>

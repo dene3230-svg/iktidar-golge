@@ -353,15 +353,10 @@ export function createInitialCampaign(
     addInitialBld('konya', 'b_airbase_uav');
   }
 
-  // Generate 2026 General Staff officers, division templates, and 4-tier Order of Battle
-  const commanders = playerCountry ? createInitialCommanders(playerCountry) : [];
-  const divisionTemplates = createInitialDivisionTemplates();
-  const armies = createInitialOrderOfBattle(
-    bundle.countries,
-    Object.values(citiesMap),
-    playerCountryId,
-    commanders
-  );
+  // Legacy per-unit army arrays remain empty; active Modern Age + HOI4 military state lives in zero-lag MilitaryStore (useRef)
+  const commanders: CampaignState['commanders'] = [];
+  const divisionTemplates: CampaignState['divisionTemplates'] = [];
+  const armies: CampaignState['armies'] = [];
 
   const intelligence = createInitialIntelligenceState(playerCountryId, countriesMap);
 
@@ -1142,9 +1137,8 @@ export function advanceSimulationStep(
   daysToAdvance = 30,
   deterministicEventIdx?: number
 ): CampaignState {
-  // First progress marching armies and tactical military orders/supply/plans
-  let working = resolveMarchingArmies(campaign, config, daysToAdvance >= 15 ? 1.0 : 0.38);
-  working = processMilitarySimulationTick(working, daysToAdvance);
+  // Zero-lag architecture: no per-unit marching or pathfinding loops on simulation ticks
+  const working = campaign;
 
   let nextDay = working.day + daysToAdvance;
   let nextMonth = working.month;

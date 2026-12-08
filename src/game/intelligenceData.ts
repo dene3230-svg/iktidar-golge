@@ -759,7 +759,12 @@ export function generateGraduatedIntelDossier(
 
   const targetCities = Object.values(campaign.cities).filter((c) => c.countryId === targetCountryId);
   const targetArmies = campaign.armies.filter((a) => a.countryId === targetCountryId);
-  const totalPersonnel = targetArmies.reduce((sum, a) => sum + (a.personnel ?? a.strength * 1000), 0);
+  const totalPersonnel =
+    targetArmies.length > 0
+      ? targetArmies.reduce((sum, a) => sum + (a.personnel ?? a.strength * 1000), 0)
+      : Math.max(24000, Math.round((target.militaryPower || 45) * 2600));
+  const estCorpsCount =
+    targetArmies.length > 0 ? targetArmies.length : Math.max(2, Math.round((target.militaryPower || 45) / 18));
   const agency = getAgencyProfile(target);
   const rel = campaign.relations[targetCountryId];
 
@@ -774,7 +779,7 @@ export function generateGraduatedIntelDossier(
             return `${a.name} (${pName})`;
           })
           .join(' · ')
-      : `${targetCities[0]?.name ?? target.name} Merkez Garnizonu`;
+      : `${targetCities[0]?.name ?? target.name} Merkez & Sınır Garnizonları`;
 
   const facilitiesCount = targetCities.reduce((sum, c) => sum + (c.buildings?.length ?? 0), 0);
 
@@ -798,7 +803,7 @@ export function generateGraduatedIntelDossier(
       items: [
         {
           label: 'Aktif Ordu & Personel',
-          value: `${targetArmies.length} Birlik · ~${Math.max(12000, totalPersonnel).toLocaleString('tr-TR')} Asker`,
+          value: `${estCorpsCount} Cephe Ordusu · ~${totalPersonnel.toLocaleString('tr-TR')} Asker`,
           tone: 'critical',
         },
         { label: 'Konuşlanma & Savaş Planı', value: topDeployments, tone: 'neutral' },

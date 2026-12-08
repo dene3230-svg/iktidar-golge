@@ -1,5 +1,6 @@
 import React, { useMemo, useState } from 'react';
 import {
+  Anchor,
   Ban,
   Coins,
   Eye,
@@ -7,7 +8,9 @@ import {
   Handshake,
   Lock,
   MapPin,
+  Plane,
   Radar,
+  Rocket,
   Send,
   Shield,
   ShieldCheck,
@@ -16,18 +19,20 @@ import {
 } from 'lucide-react';
 import { getPartyEmblem, getStateCoatOfArms } from '../game/emblemRegistry';
 import { getAgencyProfile } from '../game/intelligenceData';
+import { formatShortSoldiers } from '../game/militaryStore';
 import { AgencyEmblem } from './AgencyEmblem';
 import { CountryFlag } from './CountryFlag';
 import { LeaderPortrait } from './LeaderPortrait';
 import { OfficialEmblem } from './OfficialEmblem';
 import type {
-  ArmyUnit,
   CityData,
+  CityStrikeDebuff,
   CountryData,
   CovertOperationDef,
   DiplomaticActionType,
   DiplomaticRelation,
   DiplomaticStatus,
+  RemoteStrikeType,
 } from '../types/game';
 
 interface ForeignCountryPanelProps {
@@ -35,13 +40,14 @@ interface ForeignCountryPanelProps {
   clickedProvince: CityData | null;
   relation: DiplomaticRelation;
   playerCountry: CountryData;
-  foreignArmies: ArmyUnit[];
-  selectedArmy: ArmyUnit | null;
+  foreignSoldiersEstimate?: number;
+  cityDebuff?: CityStrikeDebuff;
   covertOperations: CovertOperationDef[];
   onDiplomaticAction: (targetCountryId: string, action: DiplomaticActionType) => void;
   onExecuteCovertOp: (op: CovertOperationDef, targetCountryId: string) => void;
   onOpenIntelHQ?: (targetCountryId: string) => void;
-  onOrderMarchHere?: () => void;
+  onLaunchGroundAttack?: (provinceId: string) => void;
+  onLaunchRemoteStrike?: (provinceId: string, strikeType: RemoteStrikeType) => void;
   onClose: () => void;
 }
 
@@ -68,13 +74,14 @@ export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = React.mem
   clickedProvince,
   relation,
   playerCountry,
-  foreignArmies,
-  selectedArmy,
+  foreignSoldiersEstimate,
+  cityDebuff,
   covertOperations,
   onDiplomaticAction,
   onExecuteCovertOp,
   onOpenIntelHQ,
-  onOrderMarchHere,
+  onLaunchGroundAttack,
+  onLaunchRemoteStrike,
   onClose,
 }) => {
   const [showCovertMenu, setShowCovertMenu] = useState(false);
@@ -87,7 +94,9 @@ export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = React.mem
     [country.rulingParty, country.color]
   );
   const intelCoverage = relation.intelNetworkLevel ?? 0;
-  const totalForeignStrength = foreignArmies.reduce((sum, a) => sum + a.strength, 0);
+  const estSoldiers =
+    foreignSoldiersEstimate ?? Math.max(25000, Math.round(country.militaryPower * 2400));
+  const isAtWar = relation.status === 'war';
   const canDeclareWar =
     relation.status !== 'war' && (Boolean(relation.casusBelli) || relation.score <= -55);
 
@@ -136,24 +145,80 @@ export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = React.mem
 
       {/* SCROLLABLE BODY */}
       <div className="flex-1 overflow-y-auto custom-scroll p-3 space-y-3">
-        {/* CLICKED PROVINCE CONTEXT BAR (With optional Army March Trigger) */}
+        {/* CLICKED PROVINCE CONTEXT BAR (War Assault + Airstrike / Ballistic Missile / Naval Blockade) */}
         {clickedProvince && (
-          <div className="flex items-center justify-between gap-2 rounded-[5px] border border-[#38BDF8]/35 bg-sky-950/35 px-2.5 py-1.5 text-[11px]">
-            <div className="flex items-center gap-1.5 min-w-0">
-              <MapPin className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
-              <span className="truncate text-slate-200">
-                Seçili Bölge: <strong className="text-white">{clickedProvince.name}</strong> ·{' '}
-                <span className="text-slate-400">{clickedProvince.population.toFixed(2)}M Nüfus</span>
-              </span>
+          <div className="rounded-[6px] border border-[#38BDF8]/35 bg-sky-950/35 px-2.5 py-2 text-[11px] space-y-2">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-1.5 min-w-0">
+                <MapPin className="h-3.5 w-3.5 shrink-0 text-[#38BDF8]" />
+                <span className="truncate text-slate-200">
+                  Hedef Şehir: <strong className="text-white">{clickedProvince.name}</strong> ·{' '}
+                  <span className="text-slate-400">{clickedProvince.population.toFixed(2)}M Nüfus</span>
+                </span>
+              </div>
+              {cityDebuff && cityDebuff.defensePenalty > 0 && (
+                <span
+                  data-testid="foreign-city-debuff"
+                  className="shrink-0 rounded-[3px] border border-amber-500/60 bg-amber-950/80 px-1.5 py-0.5 font-mono-num text-[9.5px] font-bold text-amber-300"
+                >
+                  -%{cityDebuff.defensePenalty} SAV
+                </span>
+              )}
             </div>
-            {onOrderMarchHere && selectedArmy && (
-              <button
-                type="button"
-                onClick={onOrderMarchHere}
-                className="shrink-0 rounded-[4px] border border-rose-500/65 bg-rose-700/85 px-2 py-0.5 text-[10px] font-bold text-white hover:bg-rose-600 cursor-pointer"
-              >
-                Taarruz Et
-              </button>
+
+            {isAtWar ? (
+              <div className="space-y-1.5">
+                {onLaunchGroundAttack && (
+                  <button
+                    type="button"
+                    data-testid="foreign-province-attack-btn"
+                    onClick={() => onLaunchGroundAttack(clickedProvince.id)}
+                    className="flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-rose-500/80 bg-rose-700/90 py-1.5 text-[11px] font-bold text-white hover:bg-rose-600 cursor-pointer transition-colors"
+                  >
+                    <Swords className="h-3.5 w-3.5" />
+                    <span>{clickedProvince.name} Kara Taarruzu Başlat</span>
+                  </button>
+                )}
+                {onLaunchRemoteStrike && (
+                  <div className="grid grid-cols-3 gap-1">
+                    <button
+                      type="button"
+                      data-testid="foreign-strike-air"
+                      onClick={() => onLaunchRemoteStrike(clickedProvince.id, 'airstrike')}
+                      className="flex items-center justify-center gap-1 rounded-[4px] border border-sky-500/50 bg-sky-950/75 py-1 text-[10px] font-bold text-sky-200 hover:bg-sky-900 cursor-pointer"
+                      title="Hava Bombardımanı (-%18 Savunma · 45 Altın)"
+                    >
+                      <Plane className="h-3 w-3 text-[#38BDF8]" />
+                      <span>Hava</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="foreign-strike-missile"
+                      onClick={() => onLaunchRemoteStrike(clickedProvince.id, 'ballistic_missile')}
+                      className="flex items-center justify-center gap-1 rounded-[4px] border border-amber-500/55 bg-amber-950/75 py-1 text-[10px] font-bold text-amber-200 hover:bg-amber-900 cursor-pointer"
+                      title="Balistik Füze Saldırısı (-%25 Savunma · 70 Altın)"
+                    >
+                      <Rocket className="h-3 w-3 text-[#EAB308]" />
+                      <span>Füze</span>
+                    </button>
+                    <button
+                      type="button"
+                      data-testid="foreign-strike-blockade"
+                      onClick={() => onLaunchRemoteStrike(clickedProvince.id, 'naval_blockade')}
+                      className="flex items-center justify-center gap-1 rounded-[4px] border border-indigo-400/50 bg-indigo-950/75 py-1 text-[10px] font-bold text-indigo-200 hover:bg-indigo-900 cursor-pointer"
+                      title="Deniz Ablukası (-%15 Savunma · 55 Altın)"
+                    >
+                      <Anchor className="h-3 w-3 text-indigo-300" />
+                      <span>Abluka</span>
+                    </button>
+                  </div>
+                )}
+              </div>
+            ) : (
+              <div className="flex items-center gap-1.5 rounded-[4px] border border-slate-700/70 bg-slate-950/80 px-2 py-1 text-[10px] text-slate-400">
+                <Lock className="h-3 w-3 shrink-0 text-amber-400" />
+                <span>Barış Kilidi: Taarruz ve hava saldırısı için önce Savaş İlanı gerekir.</span>
+              </div>
             )}
           </div>
         )}
@@ -200,7 +265,7 @@ export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = React.mem
                   {country.militaryPower}/100
                 </div>
                 <div className="text-[8.5px] text-slate-400">
-                  ~{totalForeignStrength > 0 ? totalForeignStrength : Math.max(12, Math.round(country.militaryPower * 0.45))} Birlik
+                  ~{formatShortSoldiers(estSoldiers)} Asker
                 </div>
               </div>
 

@@ -35,16 +35,17 @@ import {
   pickWorldCountryShape,
 } from '../game/worldGeometry';
 import { getFlagDataUrl } from './CountryFlag';
-import { ECHELON_META, formatPersonnel } from '../game/militaryData';
+import {
+  formatShortSoldiers,
+  getCountryTotalMilitarySummary,
+} from '../game/militaryStore';
 import type {
-  ArmyOrderType,
-  ArmyUnit,
-  BattlePlan,
   CityData,
   CountryData,
   DiplomaticRelation,
   MapLayerMode,
   MapPulse,
+  MilitaryStoreState,
   SelectionTarget,
 } from '../types/game';
 
@@ -52,37 +53,30 @@ export interface WorldMapHandle {
   zoomBy: (factor: number) => void;
   focusLonLat: (lon: number, lat: number, targetZoom?: number, instant?: boolean) => void;
   resetView: () => void;
-}
-
-export interface BattlePlanDrawMode {
-  armyId: string;
-  step: 'frontline' | 'target';
+  requestRedraw: () => void;
 }
 
 interface WorldMapCanvasProps {
   countries: CountryData[];
   cities: CityData[];
-  armies: ArmyUnit[];
-  battlePlans: BattlePlan[];
-  battlePlanDrawMode: BattlePlanDrawMode | null;
-  revealedEnemyArmyIds: Set<string>;
+  militaryStoreRef: React.MutableRefObject<MilitaryStoreState | null>;
   relations: Record<string, DiplomaticRelation>;
   playerCountryId: string;
   selectedTarget: SelectionTarget | null;
-  selectedArmyId: string | null;
+  selectedCommanderArmyId: string | null;
+  borderDeployArmyId: string | null;
   layerMode: MapLayerMode;
   pulses: MapPulse[];
   onSelectTarget: (target: SelectionTarget | null) => void;
-  onSelectAdmin1Province: (province: Admin1ProvinceShape, hasSelectedArmy: boolean) => void;
-  onBattlePlanAdmin1Click?: (province: Admin1ProvinceShape) => void;
-  onBattlePlanProvinceClick?: (provinceId: string) => void;
-  onSelectArmy: (armyId: string | null) => void;
-  onOrderArmyMove: (armyId: string, targetProvinceId: string) => void;
+  onSelectAdmin1Province: (province: Admin1ProvinceShape) => void;
+  onSelectCommanderArmy: (armyId: string | null) => void;
+  onDeployCommanderToCountry: (armyId: string, countryId: string) => void;
   onZoomChange?: (zoom: number, visibleCityCount: number) => void;
 }
 
-interface HitArmyBox {
-  army: ArmyUnit;
+interface HitFrontlineIcon {
+  armyId: string;
+  provinceId: string;
   x: number;
   y: number;
   w: number;
@@ -180,15 +174,6 @@ function rectsOverlap(a: ScreenRect, b: ScreenRect): boolean {
   return !(a.x1 < b.x0 || a.x0 > b.x1 || a.y1 < b.y0 || a.y0 > b.y1);
 }
 
-const ORDER_DOT_COLORS: Record<ArmyOrderType, string | null> = {
-  idle: null,
-  border_patrol: '#38bdf8',
-  entrench: '#eab308',
-  high_alert: '#f97316',
-  rest_resupply: '#34d399',
-  battle_plan: '#f43f5e',
-};
-
 /**
  * Draws a crisp procedural miniature military facility badge directly on the map canvas.
  */
@@ -267,126 +252,23 @@ function drawFacilityMiniIcon(
   ctx.restore();
 }
 
-/**
- * Draws a modern Geopolitical War Room tactical commander/unit medallion docked directly above
- * the [Flag | Strength] counter plate, with NATO echelon symbol and active order dot.
- */
-function drawArmyMedallion(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  bottomY: number,
-  unitType: ArmyUnit['unitType'],
-  echelonSymbol: string,
-  order: ArmyOrderType,
-  isSelected: boolean,
-  isPlayer: boolean,
-  isHostile: boolean
-) {
-  const size = 21;
-  const x = Math.round(cx - size * 0.5);
-  const y = Math.round(bottomY - size);
-
-  ctx.save();
-
-  // NATO Echelon Symbol Strip above medallion (X / XX / XXX / XXXX)
-  if (echelonSymbol) {
-    ctx.font = '700 8px "JetBrains Mono", monospace';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'bottom';
-    ctx.strokeStyle = 'rgba(2, 6, 14, 0.9)';
-    ctx.lineWidth = 2.2;
-    ctx.strokeText(echelonSymbol, cx, y - 1.5);
-    ctx.fillStyle = isPlayer ? '#eab308' : isHostile ? '#fca5a5' : '#cbd5e1';
-    ctx.fillText(echelonSymbol, cx, y - 1.5);
-  }
-
-  if (isSelected) {
-    ctx.fillStyle = 'rgba(56, 189, 248, 0.36)';
-    drawRoundedRectPath(ctx, x - 3, y - 3, size + 6, size + 6, 5);
-    ctx.fill();
-  }
-
-  ctx.fillStyle = 'rgba(2, 6, 14, 0.72)';
-  drawRoundedRectPath(ctx, x + 1, y + 2, size, size, 4);
-  ctx.fill();
-
-  const bgGrad = ctx.createLinearGradient(x, y, x, y + size);
-  if (isPlayer) {
-    bgGrad.addColorStop(0, '#1e2f47');
-    bgGrad.addColorStop(1, '#0b111e');
-  } else if (isHostile) {
-    bgGrad.addColorStop(0, '#4a1b24');
-    bgGrad.addColorStop(1, '#1a0a0f');
-  } else {
-    bgGrad.addColorStop(0, '#1e293b');
-    bgGrad.addColorStop(1, '#0f172a');
-  }
-  ctx.fillStyle = bgGrad;
-  drawRoundedRectPath(ctx, x, y, size, size, 4);
-  ctx.fill();
-
-  ctx.fillStyle = isPlayer ? '#bae6fd' : isHostile ? '#fca5a5' : '#cbd5e1';
-  ctx.beginPath();
-  ctx.arc(cx, y + size - 1, 7.2, Math.PI, 0);
-  ctx.closePath();
-  ctx.fill();
-
-  ctx.beginPath();
-  ctx.arc(cx, y + 8.6, 3.2, 0, Math.PI * 2);
-  ctx.fill();
-  ctx.fillStyle = isPlayer ? '#0284c7' : isHostile ? '#991b1b' : '#334155';
-  ctx.fillRect(cx - 4.2, y + 4.4, 8.4, 2.1);
-
-  // Unit type dot (top-right)
-  ctx.fillStyle = unitType === 'armor' ? '#eab308' : unitType === 'air' ? '#38bdf8' : '#34d399';
-  ctx.beginPath();
-  ctx.arc(x + size - 3.5, y + 3.5, 1.7, 0, Math.PI * 2);
-  ctx.fill();
-
-  // Active tactical order status dot (top-left)
-  const orderColor = ORDER_DOT_COLORS[order];
-  if (isPlayer && orderColor) {
-    ctx.fillStyle = orderColor;
-    ctx.beginPath();
-    ctx.arc(x + 3.5, y + 3.5, 2.1, 0, Math.PI * 2);
-    ctx.fill();
-  }
-
-  ctx.strokeStyle = isSelected
-    ? '#38bdf8'
-    : isPlayer
-      ? 'rgba(56, 189, 248, 0.8)'
-      : isHostile
-        ? 'rgba(248, 113, 113, 0.85)'
-        : 'rgba(148, 163, 184, 0.65)';
-  ctx.lineWidth = isSelected ? 1.7 : 1.1;
-  drawRoundedRectPath(ctx, x, y, size, size, 4);
-  ctx.stroke();
-
-  ctx.restore();
-}
-
 const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
   (
     {
       countries,
       cities,
-      armies,
-      battlePlans,
-      battlePlanDrawMode,
-      revealedEnemyArmyIds,
+      militaryStoreRef,
       relations,
       playerCountryId,
       selectedTarget,
-      selectedArmyId,
+      selectedCommanderArmyId,
+      borderDeployArmyId,
       layerMode,
       pulses,
       onSelectTarget,
       onSelectAdmin1Province,
-      onBattlePlanAdmin1Click,
-      onBattlePlanProvinceClick,
-      onSelectArmy,
-      onOrderArmyMove,
+      onSelectCommanderArmy,
+      onDeployCommanderToCountry,
       onZoomChange,
     },
     ref
@@ -478,11 +360,10 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       return list;
     }, [cities, cityWorldCoords]);
 
-    // Map strategic city ID -> Admin1 province shape (for army positioning & selection highlight)
     const flagImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
     const flagRenderTimerRef = useRef<number | null>(null);
     const baseLayerRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(null);
-    const renderedArmiesRef = useRef<HitArmyBox[]>([]);
+    const renderedFrontlineIconsRef = useRef<HitFrontlineIcon[]>([]);
 
     const [initX, initY] = lonLatToWorld(35, 35);
     const cameraRef = useRef<MapCamera>({ x: initX, y: initY, zoom: 1.55 });
@@ -513,14 +394,12 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     const propsRef = useRef({
       countries,
       cities,
-      armies,
-      battlePlans,
-      battlePlanDrawMode,
-      revealedEnemyArmyIds,
+      militaryStoreRef,
       relations,
       playerCountryId,
       selectedTarget,
-      selectedArmyId,
+      selectedCommanderArmyId,
+      borderDeployArmyId,
       layerMode,
       pulses,
       worldShapes,
@@ -536,14 +415,12 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     propsRef.current = {
       countries,
       cities,
-      armies,
-      battlePlans,
-      battlePlanDrawMode,
-      revealedEnemyArmyIds,
+      militaryStoreRef,
       relations,
       playerCountryId,
       selectedTarget,
-      selectedArmyId,
+      selectedCommanderArmyId,
+      borderDeployArmyId,
       layerMode,
       pulses,
       worldShapes,
@@ -657,6 +534,9 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           );
           scheduleRenderRef.current();
         },
+        requestRedraw: () => {
+          scheduleRenderRef.current();
+        },
       }),
       [applyZoomAtPoint]
     );
@@ -713,13 +593,11 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
 
         const {
           cities: cityList,
-          armies: armyList,
-          battlePlans: planList,
-          revealedEnemyArmyIds: revealedSet,
+          militaryStoreRef: milStoreRef,
           relations: relMap,
           playerCountryId: pId,
           selectedTarget: selTarget,
-          selectedArmyId: selArmyId,
+          selectedCommanderArmyId: selCmdArmyId,
           layerMode: mode,
           pulses: pulseList,
           worldShapes: shapes,
@@ -1139,285 +1017,294 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           }
         }
 
-        // 6C. HOI4-STYLE DRAWABLE BATTLE PLANS (FRONTLINES + OFFENSIVE ARROWS + PLANNING BONUS)
-        for (const plan of planList) {
-          const frontPts: [number, number][] = [];
-          for (const fId of plan.frontlineProvinceIds) {
-            const fc = ctById.get(fId);
-            if (!fc) continue;
-            const [fwx, fwy] = lonLatToWorld(fc.lon, fc.lat);
-            frontPts.push([toScreenX(fwx), toScreenY(fwy)]);
+        // 7. MODERN AGE + HOI4 ZERO-LAG MILITARY RENDERING (DIRECT FROM MilitaryStore REF)
+        const milStore = milStoreRef.current;
+        const hitIcons: HitFrontlineIcon[] = [];
+        let hasActiveStrike = false;
+
+        if (milStore) {
+          // 7A. WORLD ZOOM (zoom < 2.2): ONLY CLEAN COUNTRY TOTAL MILITARY POWER BADGES
+          if (cam.zoom < 2.2) {
+            const placedBadges: ScreenRect[] = [];
+            for (const shape of visibleShapes) {
+              const playable = cByIso.get(shape.isoNumeric);
+              if (!playable) continue;
+              const screenRadius = Math.sqrt(shape.area) * scale;
+              if (playable.id !== pId && screenRadius < 32) continue;
+
+              const sx = toScreenX(shape.labelX);
+              const sy = toScreenY(shape.labelY) + 15;
+              if (sx < 36 || sx > vp.width - 36 || sy < 72 || sy > vp.height - 84) continue;
+
+              const summary = getCountryTotalMilitarySummary(
+                milStore,
+                playable.id,
+                playable.militaryPower
+              );
+              const label = formatShortSoldiers(summary.totalSoldiers);
+              const badgeW = 54;
+              const badgeH = 16;
+              const bx = Math.round(sx - badgeW * 0.5);
+              const by = Math.round(sy - badgeH * 0.5);
+              const rect: ScreenRect = { x0: bx - 3, y0: by - 2, x1: bx + badgeW + 3, y1: by + badgeH + 2 };
+              let overlaps = false;
+              for (const pb of placedBadges) {
+                if (rectsOverlap(rect, pb)) {
+                  overlaps = true;
+                  break;
+                }
+              }
+              if (overlaps && playable.id !== pId) continue;
+              placedBadges.push(rect);
+
+              const isPlayerC = playable.id === pId;
+              const isWarC = relMap[playable.id]?.status === 'war';
+
+              ctx.save();
+              ctx.fillStyle = isPlayerC
+                ? 'rgba(11, 25, 48, 0.9)'
+                : isWarC
+                  ? 'rgba(69, 10, 20, 0.9)'
+                  : 'rgba(11, 17, 30, 0.84)';
+              drawRoundedRectPath(ctx, bx, by, badgeW, badgeH, 3);
+              ctx.fill();
+
+              ctx.strokeStyle = isPlayerC
+                ? '#38bdf8'
+                : isWarC
+                  ? '#f43f5e'
+                  : 'rgba(148, 163, 184, 0.45)';
+              ctx.lineWidth = isPlayerC || isWarC ? 1.3 : 0.9;
+              drawRoundedRectPath(ctx, bx, by, badgeW, badgeH, 3);
+              ctx.stroke();
+
+              const flagImg = flagImagesRef.current.get(playable.iso2);
+              if (flagImg && flagImg.complete && flagImg.naturalWidth > 0) {
+                ctx.drawImage(flagImg, bx + 2, by + 2.5, 16, 11);
+              } else {
+                ctx.fillStyle = playable.color;
+                ctx.fillRect(bx + 2, by + 2.5, 16, 11);
+              }
+
+              ctx.font = '700 9px "JetBrains Mono", monospace';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillStyle = isPlayerC ? '#e0f2fe' : isWarC ? '#fecdd3' : '#e2e8f0';
+              ctx.fillText(label, bx + 36, by + 8.5);
+              ctx.restore();
+            }
+          } else {
+            // 7B. ZOOMED-IN (zoom >= 2.2): FRONTLINE & WATCH LINES + SMALL TACTICAL BORDER ICONS
+            for (const army of milStore.armies) {
+              if (army.assignedProvinceIds.length === 0) continue;
+
+              const pts: { id: string; sx: number; sy: number }[] = [];
+              for (const pid of army.assignedProvinceIds) {
+                const coords = ctCoords.get(pid);
+                if (!coords) continue;
+                pts.push({
+                  id: pid,
+                  sx: toScreenX(coords[0]),
+                  sy: toScreenY(coords[1]),
+                });
+              }
+              if (pts.length === 0) continue;
+
+              const isSel = selCmdArmyId === army.id;
+              const isOffensive =
+                army.targetCountryId !== null &&
+                relMap[army.targetCountryId]?.status === 'war';
+
+              // Draw crisp Frontline & Watch Line connecting border provinces
+              if (pts.length >= 2) {
+                ctx.save();
+                ctx.lineCap = 'round';
+                ctx.lineJoin = 'round';
+
+                // Outer dark contrast halo
+                ctx.strokeStyle = 'rgba(2, 6, 14, 0.78)';
+                ctx.lineWidth = isSel ? 7.2 : 5.4;
+                ctx.beginPath();
+                ctx.moveTo(pts[0].sx, pts[0].sy);
+                for (let i = 1; i < pts.length; i++) {
+                  ctx.lineTo(pts[i].sx, pts[i].sy);
+                }
+                ctx.stroke();
+
+                // Inner colored frontline stroke
+                ctx.strokeStyle = isOffensive ? '#f43f5e' : army.color;
+                ctx.lineWidth = isSel ? 3.8 : 2.6;
+                ctx.setLineDash(isOffensive ? [] : [8, 5]);
+                ctx.beginPath();
+                ctx.moveTo(pts[0].sx, pts[0].sy);
+                for (let i = 1; i < pts.length; i++) {
+                  ctx.lineTo(pts[i].sx, pts[i].sy);
+                }
+                ctx.stroke();
+                ctx.setLineDash([]);
+                ctx.restore();
+              }
+
+              // Draw small, sleek tactical border icons evenly across deployed frontier provinces
+              const perProvSoldiers = Math.round(army.forces.infantry / pts.length);
+              const perProvTanks = Math.round(army.forces.armor / pts.length);
+              const shortTag = `${formatShortSoldiers(perProvSoldiers)}${perProvTanks > 0 ? ` · ${perProvTanks}T` : ''}`;
+
+              for (const pt of pts) {
+                if (
+                  pt.sx < -40 ||
+                  pt.sx > vp.width + 40 ||
+                  pt.sy < -40 ||
+                  pt.sy > vp.height + 40
+                ) {
+                  continue;
+                }
+
+                const iconW = 58;
+                const iconH = 18;
+                const ix = Math.round(pt.sx - iconW * 0.5);
+                const iy = Math.round(pt.sy - 24);
+
+                ctx.save();
+                // Anchor stem down to province center
+                ctx.strokeStyle = army.color;
+                ctx.lineWidth = 1.4;
+                ctx.beginPath();
+                ctx.moveTo(pt.sx, iy + iconH);
+                ctx.lineTo(pt.sx, pt.sy - 3);
+                ctx.stroke();
+
+                // Node dot on frontline
+                ctx.beginPath();
+                ctx.arc(pt.sx, pt.sy, isSel ? 4.4 : 3.4, 0, Math.PI * 2);
+                ctx.fillStyle = '#0b111e';
+                ctx.fill();
+                ctx.strokeStyle = isOffensive ? '#f43f5e' : army.color;
+                ctx.lineWidth = 2;
+                ctx.stroke();
+
+                // Compact sleek tactical icon plate
+                ctx.fillStyle = isSel ? 'rgba(17, 28, 51, 0.96)' : 'rgba(11, 17, 30, 0.92)';
+                drawRoundedRectPath(ctx, ix, iy, iconW, iconH, 3);
+                ctx.fill();
+
+                // Left commander color stripe
+                ctx.fillStyle = isOffensive ? '#f43f5e' : army.color;
+                ctx.fillRect(ix + 1, iy + 1, 4, iconH - 2);
+
+                ctx.strokeStyle = isSel ? '#38bdf8' : `${army.color}cc`;
+                ctx.lineWidth = isSel ? 1.6 : 1.0;
+                drawRoundedRectPath(ctx, ix, iy, iconW, iconH, 3);
+                ctx.stroke();
+
+                ctx.font = '700 8.5px "JetBrains Mono", monospace';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillStyle = '#f8fafc';
+                ctx.fillText(shortTag, ix + iconW * 0.5 + 2, iy + iconH * 0.5 + 0.5);
+                ctx.restore();
+
+                hitIcons.push({
+                  armyId: army.id,
+                  provinceId: pt.id,
+                  x: ix - 4,
+                  y: iy - 4,
+                  w: iconW + 8,
+                  h: iconH + 14,
+                });
+              }
+            }
+
+            // 7C. ENEMY WAR TARGET & STRIKE DEBUFF BADGES (ONLY ON CITIES OF COUNTRIES AT WAR)
+            for (const { city } of visibleCities) {
+              if (city.countryId === pId) continue;
+              if (relMap[city.countryId]?.status !== 'war') continue;
+              const coords = ctCoords.get(city.id);
+              if (!coords) continue;
+              const sx = toScreenX(coords[0]);
+              const sy = toScreenY(coords[1]);
+              if (sx < 10 || sx > vp.width - 10 || sy < 60 || sy > vp.height - 20) continue;
+
+              const debuff = milStore.cityDebuffs[city.id];
+              ctx.save();
+              ctx.beginPath();
+              ctx.arc(sx, sy, 6.5, 0, Math.PI * 2);
+              ctx.strokeStyle = 'rgba(244, 63, 94, 0.92)';
+              ctx.lineWidth = 1.8;
+              ctx.stroke();
+
+              if (debuff && debuff.defensePenalty > 0) {
+                const tag = `-%${debuff.defensePenalty} SAV`;
+                ctx.font = '700 8.5px "JetBrains Mono", monospace';
+                const tw = ctx.measureText(tag).width + 8;
+                ctx.fillStyle = 'rgba(69, 10, 20, 0.92)';
+                drawRoundedRectPath(ctx, sx - tw * 0.5, sy - 23, tw, 13, 3);
+                ctx.fill();
+                ctx.strokeStyle = '#fb923c';
+                ctx.lineWidth = 1;
+                drawRoundedRectPath(ctx, sx - tw * 0.5, sy - 23, tw, 13, 3);
+                ctx.stroke();
+                ctx.fillStyle = '#fde047';
+                ctx.textAlign = 'center';
+                ctx.textBaseline = 'middle';
+                ctx.fillText(tag, sx, sy - 16.5);
+              }
+              ctx.restore();
+            }
           }
 
-          // Draw frontline corridor & anchor nodes
-          if (frontPts.length > 0) {
+          // 7D. SHORT-LIVED BALLISTIC MISSILE / AIRSTRIKE / NAVAL BLOCKADE ARCS
+          for (const strike of milStore.activeStrikes) {
+            const age = now - strike.createdAt;
+            if (age < 0 || age > strike.durationMs) continue;
+            hasActiveStrike = true;
+            const t = age / strike.durationMs;
+            const [fwx, fwy] = lonLatToWorld(strike.fromLon, strike.fromLat);
+            const [twx, twy] = lonLatToWorld(strike.toLon, strike.toLat);
+            const x0 = toScreenX(fwx);
+            const y0 = toScreenY(fwy);
+            const x2 = toScreenX(twx);
+            const y2 = toScreenY(twy);
+            const cx = (x0 + x2) * 0.5;
+            const cy = Math.min(y0, y2) - Math.min(110, Math.hypot(x2 - x0, y2 - y0) * 0.32);
+
             ctx.save();
-            if (frontPts.length >= 2) {
-              ctx.strokeStyle = plan.color;
-              ctx.lineWidth = 4.2;
-              ctx.lineCap = 'round';
-              ctx.lineJoin = 'round';
-              ctx.setLineDash([8, 5]);
-              ctx.beginPath();
-              ctx.moveTo(frontPts[0][0], frontPts[0][1]);
-              for (let i = 1; i < frontPts.length; i++) {
-                ctx.lineTo(frontPts[i][0], frontPts[i][1]);
-              }
-              ctx.stroke();
-            }
+            ctx.strokeStyle = strike.color;
+            ctx.globalAlpha = Math.max(0.15, 1 - t * 0.7);
+            ctx.lineWidth = 2.4;
+            ctx.setLineDash([6, 4]);
+            ctx.beginPath();
+            ctx.moveTo(x0, y0);
+            ctx.quadraticCurveTo(cx, cy, x2, y2);
+            ctx.stroke();
             ctx.setLineDash([]);
-            for (const [fx, fy] of frontPts) {
+
+            // Warhead / jet tip moving along quadratic curve
+            const p = Math.min(1, t * 1.25);
+            const u = 1 - p;
+            const px = u * u * x0 + 2 * u * p * cx + p * p * x2;
+            const py = u * u * y0 + 2 * u * p * cy + p * p * y2;
+            ctx.fillStyle = '#ffffff';
+            ctx.beginPath();
+            ctx.arc(px, py, 3.6, 0, Math.PI * 2);
+            ctx.fill();
+
+            // Impact shockwave ring at destination
+            if (t > 0.65) {
+              const impactT = (t - 0.65) / 0.35;
               ctx.beginPath();
-              ctx.arc(fx, fy, 5.5, 0, Math.PI * 2);
-              ctx.fillStyle = '#0b111e';
-              ctx.fill();
-              ctx.lineWidth = 2.4;
-              ctx.strokeStyle = plan.color;
+              ctx.arc(x2, y2, 6 + impactT * 30, 0, Math.PI * 2);
+              ctx.strokeStyle = strike.color;
+              ctx.globalAlpha = 1 - impactT;
+              ctx.lineWidth = 2.5;
               ctx.stroke();
             }
             ctx.restore();
           }
-
-          // Compute offensive arrow origin (frontline centroid or HQ unit location)
-          let originX: number | null = null;
-          let originY: number | null = null;
-          if (frontPts.length > 0) {
-            originX = frontPts.reduce((s, p) => s + p[0], 0) / frontPts.length;
-            originY = frontPts.reduce((s, p) => s + p[1], 0) / frontPts.length;
-          } else {
-            const hqArmy = armyList.find((a) => a.id === plan.armyId);
-            const hqCity = hqArmy ? ctById.get(hqArmy.provinceId) : undefined;
-            if (hqCity) {
-              const [hwx, hwy] = lonLatToWorld(hqCity.lon, hqCity.lat);
-              originX = toScreenX(hwx);
-              originY = toScreenY(hwy);
-            }
-          }
-
-          if (originX !== null && originY !== null && plan.targetProvinceIds.length > 0) {
-            for (const tId of plan.targetProvinceIds) {
-              const tc = ctById.get(tId);
-              if (!tc) continue;
-              const [twx, twy] = lonLatToWorld(tc.lon, tc.lat);
-              const tx = toScreenX(twx);
-              const ty = toScreenY(twy);
-
-              // Quadratic bezier bow for authentic HOI4 battle plan arrow
-              const midX = (originX + tx) * 0.5;
-              const midY = (originY + ty) * 0.5;
-              const dx = tx - originX;
-              const dy = ty - originY;
-              const dist = Math.max(1, Math.hypot(dx, dy));
-              const bow = Math.min(34, dist * 0.16);
-              const ctrlX = midX - (dy / dist) * bow;
-              const ctrlY = midY + (dx / dist) * bow;
-
-              ctx.save();
-              // Outer dark outline
-              ctx.strokeStyle = 'rgba(2, 6, 14, 0.85)';
-              ctx.lineWidth = 9;
-              ctx.lineCap = 'round';
-              ctx.beginPath();
-              ctx.moveTo(originX, originY);
-              ctx.quadraticCurveTo(ctrlX, ctrlY, tx, ty);
-              ctx.stroke();
-
-              // Inner glowing plan arrow ribbon
-              ctx.strokeStyle = plan.active ? '#f43f5e' : plan.color;
-              ctx.lineWidth = 5;
-              ctx.setLineDash(plan.active ? [] : [10, 6]);
-              ctx.beginPath();
-              ctx.moveTo(originX, originY);
-              ctx.quadraticCurveTo(ctrlX, ctrlY, tx, ty);
-              ctx.stroke();
-
-              // Large HOI4 arrowhead aligned with end tangent
-              const angle = Math.atan2(ty - ctrlY, tx - ctrlX);
-              ctx.setLineDash([]);
-              ctx.fillStyle = plan.active ? '#f43f5e' : plan.color;
-              ctx.strokeStyle = '#0b111e';
-              ctx.lineWidth = 1.6;
-              ctx.beginPath();
-              ctx.moveTo(tx, ty);
-              ctx.lineTo(tx - 17 * Math.cos(angle - 0.45), ty - 17 * Math.sin(angle - 0.45));
-              ctx.lineTo(tx - 11 * Math.cos(angle), ty - 11 * Math.sin(angle));
-              ctx.lineTo(tx - 17 * Math.cos(angle + 0.45), ty - 17 * Math.sin(angle + 0.45));
-              ctx.closePath();
-              ctx.fill();
-              ctx.stroke();
-
-              // Planning bonus pill at midpoint
-              const pillX = 0.25 * originX + 0.5 * ctrlX + 0.25 * tx;
-              const pillY = 0.25 * originY + 0.5 * ctrlY + 0.25 * ty;
-              const label = `${plan.active ? 'TAARRUZ' : 'PLAN'} +%${plan.planningBonus}`;
-              ctx.font = '700 9px "JetBrains Mono", monospace';
-              const tw = ctx.measureText(label).width + 10;
-              ctx.fillStyle = 'rgba(11, 17, 30, 0.92)';
-              drawRoundedRectPath(ctx, pillX - tw * 0.5, pillY - 8, tw, 16, 4);
-              ctx.fill();
-              ctx.strokeStyle = plan.active ? '#f43f5e' : plan.color;
-              ctx.lineWidth = 1.2;
-              drawRoundedRectPath(ctx, pillX - tw * 0.5, pillY - 8, tw, 16, 4);
-              ctx.stroke();
-              ctx.fillStyle = '#f8fafc';
-              ctx.textAlign = 'center';
-              ctx.textBaseline = 'middle';
-              ctx.fillText(label, pillX, pillY);
-              ctx.restore();
-            }
-          }
         }
+        renderedFrontlineIconsRef.current = hitIcons;
 
-        // 7. MARCHING ROUTE ARROWS FOR MOVING ARMIES
-        for (const army of armyList) {
-          if (!army.targetProvinceId) continue;
-          const fromCity = ctById.get(army.provinceId);
-          const toCity = ctById.get(army.targetProvinceId);
-          if (!fromCity || !toCity) continue;
-
-          const [fx, fy] = lonLatToWorld(fromCity.lon, fromCity.lat);
-          const [tx, ty] = lonLatToWorld(toCity.lon, toCity.lat);
-
-          const sfx = toScreenX(fx);
-          const sfy = toScreenY(fy);
-          const stx = toScreenX(tx);
-          const sty = toScreenY(ty);
-
-          ctx.save();
-          ctx.setLineDash([6, 4]);
-          ctx.strokeStyle = army.countryId === pId ? '#38bdf8' : '#f87171';
-          ctx.lineWidth = 2.4;
-          ctx.beginPath();
-          ctx.moveTo(sfx, sfy);
-          ctx.lineTo(stx, sty);
-          ctx.stroke();
-
-          const angle = Math.atan2(sty - sfy, stx - sfx);
-          ctx.setLineDash([]);
-          ctx.fillStyle = army.countryId === pId ? '#38bdf8' : '#f87171';
-          ctx.beginPath();
-          ctx.moveTo(stx, sty);
-          ctx.lineTo(stx - 10 * Math.cos(angle - 0.42), sty - 10 * Math.sin(angle - 0.42));
-          ctx.lineTo(stx - 10 * Math.cos(angle + 0.42), sty - 10 * Math.sin(angle + 0.42));
-          ctx.closePath();
-          ctx.fill();
-          ctx.restore();
-        }
-
-        // 8. ON-MAP ARMIES: NATO ECHELON + MEDALLION + FLAG + PERSONNEL / FOG OF WAR (?)
-        const hitArmies: HitArmyBox[] = [];
-        const showArmies = cam.zoom >= 2.15;
-
-        // Offset stacked formations in the same province slightly so each badge is clickable
-        const stackCountByProv = new Map<string, number>();
-
-        for (const army of armyList) {
-          const isPlayerArmy = army.countryId === pId;
-          if (!showArmies) continue;
-
-          const fromCoords = ctCoords.get(army.provinceId);
-          if (!fromCoords) continue;
-
-          let wx = fromCoords[0];
-          let wy = fromCoords[1];
-          if (army.targetProvinceId) {
-            const toCoords = ctCoords.get(army.targetProvinceId);
-            if (toCoords) {
-              wx = wx + (toCoords[0] - wx) * army.marchProgress;
-              wy = wy + (toCoords[1] - wy) * army.marchProgress;
-            }
-          }
-
-          const stackKey = army.targetProvinceId ? army.id : `${army.countryId}|${army.provinceId}`;
-          const stackIdx = stackCountByProv.get(stackKey) ?? 0;
-          stackCountByProv.set(stackKey, stackIdx + 1);
-          const offsetX = stackIdx === 0 ? 0 : (stackIdx % 2 === 1 ? 1 : -1) * Math.ceil(stackIdx / 2) * 20;
-          const offsetY = stackIdx === 0 ? 0 : -stackIdx * 6;
-
-          const sx = toScreenX(wx) + offsetX;
-          const sy = toScreenY(wy) + offsetY;
-          if (sx < -50 || sx > vp.width + 50 || sy < -50 || sy > vp.height + 50) continue;
-
-          const country = cById.get(army.countryId);
-          const isSelected = selArmyId === army.id;
-          const isHostile = relMap[army.countryId]?.status === 'war';
-          const isRevealed = isPlayerArmy || revealedSet.has(army.id);
-          const echelonSymbol = ECHELON_META[army.echelon ?? 'division']?.symbol ?? 'XX';
-
-          const badgeW = 60;
-          const badgeH = 19;
-          const bx = Math.round(sx - badgeW * 0.5);
-          const by = Math.round(sy - 3);
-
-          drawArmyMedallion(
-            ctx,
-            sx,
-            by + 1,
-            army.unitType,
-            isRevealed ? echelonSymbol : '?',
-            army.order ?? 'idle',
-            isSelected,
-            isPlayerArmy,
-            isHostile
-          );
-
-          ctx.fillStyle = 'rgba(2, 6, 14, 0.72)';
-          drawRoundedRectPath(ctx, bx + 1, by + 2, badgeW, badgeH, 3);
-          ctx.fill();
-
-          ctx.fillStyle = '#0b111e';
-          drawRoundedRectPath(ctx, bx, by, badgeW, badgeH, 3);
-          ctx.fill();
-
-          const flagW = 24;
-          const flagH = 15;
-          const flagImg = country ? flagImagesRef.current.get(country.iso2) : undefined;
-          if (flagImg && flagImg.complete && flagImg.naturalWidth > 0) {
-            ctx.drawImage(flagImg, bx + 2, by + 2, flagW, flagH);
-          } else {
-            ctx.fillStyle = country?.color ?? '#38bdf8';
-            ctx.fillRect(bx + 2, by + 2, flagW, flagH);
-          }
-
-          const strGrad = ctx.createLinearGradient(0, by + 2, 0, by + 17);
-          if (isPlayerArmy) {
-            strGrad.addColorStop(0, '#0284c7');
-            strGrad.addColorStop(1, '#0369a1');
-          } else if (isHostile) {
-            strGrad.addColorStop(0, '#dc2626');
-            strGrad.addColorStop(1, '#991b1b');
-          } else {
-            strGrad.addColorStop(0, '#334155');
-            strGrad.addColorStop(1, '#1e293b');
-          }
-          ctx.fillStyle = strGrad;
-          ctx.fillRect(bx + 27, by + 2, 31, 15);
-
-          ctx.strokeStyle = isSelected ? '#38bdf8' : 'rgba(148, 163, 184, 0.55)';
-          ctx.lineWidth = isSelected ? 1.8 : 1.1;
-          drawRoundedRectPath(ctx, bx, by, badgeW, badgeH, 3);
-          ctx.stroke();
-
-          ctx.font = '700 9.5px "JetBrains Mono", monospace';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillStyle = isRevealed ? '#f8fafc' : '#94a3b8';
-          const badgeText = isRevealed
-            ? formatPersonnel(army.personnel ?? army.strength * 1000)
-            : '?';
-          ctx.fillText(badgeText, bx + 42.5, by + 10);
-
-          hitArmies.push({
-            army,
-            x: bx - 5,
-            y: by - 28,
-            w: badgeW + 10,
-            h: badgeH + 32,
-          });
-        }
-        renderedArmiesRef.current = hitArmies;
-
-        // 9. ACTIVE OPERATION RADAR PULSES
+        // 8. ACTIVE OPERATION RADAR PULSES
         let hasActivePulse = false;
         for (const pulse of pulseList) {
           const age = now - pulse.createdAt;
@@ -1448,7 +1335,7 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           notifyZoom(roundedZoom, visibleAdmin1.length || visibleCities.length);
         }
 
-        if (needsMoreFrames || hasActivePulse) {
+        if (needsMoreFrames || hasActivePulse || hasActiveStrike) {
           rafIdRef.current = window.requestAnimationFrame(renderFrame);
         }
       };
@@ -1479,25 +1366,29 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     }, [
       countries,
       cities,
-      armies,
-      battlePlans,
-      battlePlanDrawMode,
-      revealedEnemyArmyIds,
       relations,
       selectedTarget,
-      selectedArmyId,
+      selectedCommanderArmyId,
+      borderDeployArmyId,
       layerMode,
       pulses,
     ]);
 
-    const handleWheel = (e: React.WheelEvent<HTMLCanvasElement>) => {
-      e.preventDefault();
-      const rect = e.currentTarget.getBoundingClientRect();
-      const sx = e.clientX - rect.left;
-      const sy = e.clientY - rect.top;
-      const factor = e.deltaY < 0 ? 1.24 : 0.8;
-      applyZoomAtPoint(factor, sx, sy);
-    };
+    // Non-passive wheel listener so zoom prevents page scroll cleanly with zero Chromium warnings
+    useEffect(() => {
+      const canvas = canvasRef.current;
+      if (!canvas) return;
+      const onNativeWheel = (e: WheelEvent) => {
+        e.preventDefault();
+        const rect = canvas.getBoundingClientRect();
+        const sx = e.clientX - rect.left;
+        const sy = e.clientY - rect.top;
+        const factor = e.deltaY < 0 ? 1.24 : 0.8;
+        applyZoomAtPoint(factor, sx, sy);
+      };
+      canvas.addEventListener('wheel', onNativeWheel, { passive: false });
+      return () => canvas.removeEventListener('wheel', onNativeWheel);
+    }, [applyZoomAtPoint]);
 
     const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
       e.currentTarget.setPointerCapture(e.pointerId);
@@ -1594,46 +1485,38 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       const vp = viewportRef.current;
       const [wx, wy] = screenToWorld(x, y, cam, vp);
 
-      // 0. HOI4 Battle Plan Drawing Mode intercepts clicks to paint Frontline or Offensive Targets
-      if (battlePlanDrawMode) {
+      // 0. ONE-CLICK AUTOMATIC BORDER DEPLOYMENT MODE: clicking any neighbor country deploys immediately!
+      if (borderDeployArmyId) {
         const hitAdmin1 = pickAdmin1Province(wx, wy, admin1Ref.current, admin1IndexRef.current);
-        if (hitAdmin1 && onBattlePlanAdmin1Click) {
-          onBattlePlanAdmin1Click(hitAdmin1);
+        if (hitAdmin1 && hitAdmin1.countryIso3 !== playerCountryId) {
+          onDeployCommanderToCountry(borderDeployArmyId, hitAdmin1.countryIso3);
           return;
         }
         const hitShape = pickWorldCountryShape(wx, wy, worldShapes);
-        if (hitShape && onBattlePlanProvinceClick) {
+        if (hitShape) {
           const playable = countryByIso.get(hitShape.isoNumeric);
-          if (playable && cityById.has(playable.capitalId)) {
-            onBattlePlanProvinceClick(playable.capitalId);
+          if (playable && playable.id !== playerCountryId) {
+            onDeployCommanderToCountry(borderDeployArmyId, playable.id);
             return;
           }
         }
         return;
       }
 
-      // 1. On-map army counter clicks
-      for (let i = renderedArmiesRef.current.length - 1; i >= 0; i--) {
-        const box = renderedArmiesRef.current[i];
-        if (x >= box.x && x <= box.x + box.w && y >= box.y && y <= box.y + box.h) {
-          if (box.army.countryId === playerCountryId) {
-            onSelectArmy(selectedArmyId === box.army.id ? null : box.army.id);
-            onSelectTarget({ type: 'city', id: box.army.provinceId });
-            return;
-          } else if (selectedArmyId) {
-            onOrderArmyMove(selectedArmyId, box.army.provinceId);
-            return;
-          } else {
-            onSelectTarget({ type: 'city', id: box.army.provinceId });
-            return;
-          }
+      // 1. Tactical Frontline Border Icon clicks -> selects that commander in the bottom HOI4 bar
+      for (let i = renderedFrontlineIconsRef.current.length - 1; i >= 0; i--) {
+        const icon = renderedFrontlineIconsRef.current[i];
+        if (x >= icon.x && x <= icon.x + icon.w && y >= icon.y && y <= icon.y + icon.h) {
+          onSelectCommanderArmy(selectedCommanderArmyId === icon.armyId ? null : icon.armyId);
+          onSelectTarget({ type: 'city', id: icon.provinceId });
+          return;
         }
       }
 
       // 2. O(1)-cell spatial-indexed hit-test across ALL 4,438 global Natural Earth Admin-1 provinces!
       const hitAdmin1 = pickAdmin1Province(wx, wy, admin1Ref.current, admin1IndexRef.current);
       if (hitAdmin1) {
-        onSelectAdmin1Province(hitAdmin1, Boolean(selectedArmyId));
+        onSelectAdmin1Province(hitAdmin1);
         return;
       }
 
@@ -1642,10 +1525,6 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       if (hitShape) {
         const playable = countryByIso.get(hitShape.isoNumeric);
         if (playable) {
-          if (selectedArmyId && cityById.has(playable.capitalId)) {
-            onOrderArmyMove(selectedArmyId, playable.capitalId);
-            return;
-          }
           if (cityById.has(playable.capitalId)) {
             onSelectTarget({ type: 'city', id: playable.capitalId });
           } else {
@@ -1655,11 +1534,7 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         }
       }
 
-      if (selectedArmyId) {
-        onSelectArmy(null);
-      } else {
-        onSelectTarget(null);
-      }
+      onSelectTarget(null);
     };
 
     return (
@@ -1670,14 +1545,13 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         <canvas
           ref={canvasRef}
           data-testid="world-map-canvas"
-          onWheel={handleWheel}
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
           onPointerCancel={handlePointerUp}
           aria-label="Küresel Eyalet ve Şehir Bazlı 2D Siyasi Dünya Haritası"
           className={`block h-full w-full ${
-            battlePlanDrawMode ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
+            borderDeployArmyId ? 'cursor-crosshair' : 'cursor-grab active:cursor-grabbing'
           }`}
         />
       </div>

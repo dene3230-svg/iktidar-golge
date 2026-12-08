@@ -3,12 +3,10 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import path from 'node:path';
 import {
-  advanceSimulationStep,
   advanceTurn,
   applyDiplomaticAction,
   applyEventChoice,
   applyLobbyDeal,
-  assignCommanderToUnit,
   boostInfiltrationNetwork,
   compareVersions,
   constructBuildingInProvince,
@@ -17,32 +15,35 @@ import {
   deployIntelAgent,
   enactGovernanceLaw,
   evaluateOutcome,
-  executeBattlePlan,
   executeCovertOperation,
   executeMinistryAction,
   formatTurnDate,
   fundCovertProxyParty,
-  isEnemyArmyRevealedByRadar,
   launchSpyOperation,
   materializeAdmin1Province,
-  mergeArmyUnits,
-  orderArmyMove,
-  promoteCommander,
-  recruitArmyUnit,
-  recruitFromTemplate,
   resolveForeignSpyThreat,
-  resolveMarchingArmies,
   runCounterIntelSweep,
-  setArmyOrder,
   simulateParliamentVote,
-  splitArmyUnit,
   toggleLaw,
   updateEconomyPolicy,
   updateIntelDirectorateBudget,
   updateMinistryBudget,
   upgradeIntelDirectorate,
-  upsertBattlePlan,
 } from './simulation';
+import {
+  FORCE_CLASS_ORDER,
+  createInitialMilitaryStore,
+  deployCommanderToBorder,
+  executeRemoteStrike,
+  getProvinceBorderGarrison,
+  produceForceUnit,
+  recallCommanderToReserve,
+  recruitNewCommanderArmy,
+  resolveInstantCombat,
+  tickMilitaryStorePassive,
+  transferForceBetweenReserveAndArmy,
+  upgradeForceTech,
+} from './militaryStore';
 import {
   computeOperationOdds,
   generateGraduatedIntelDossier,
@@ -69,7 +70,6 @@ import {
   markImageStatus,
   resetImageCacheForTests,
 } from '../services/imageCache';
-import { computeCompositionStats } from './militaryData';
 import {
   GOVERNANCE_LAWS,
   MINISTRY_DEPARTMENTS,
@@ -157,7 +157,7 @@ test('Zoom Culling and Voronoi half-plane clipping produce watertight province s
   assert.equal(isPointInPolygon(2, 5, clipped), true);
 });
 
-test('2026 campaign creation, building construction, unit recruitment, army marching and combat capture', () => {
+test('2026 campaign creation, zero-lag empty legacy armies, building construction, peace-state lock, and war declaration', () => {
   const bundle = loadLiveDataFixture();
   let state = createInitialCampaign(bundle, 'TUR');
 
@@ -165,6 +165,8 @@ test('2026 campaign creation, building construction, unit recruitment, army marc
   assert.equal(state.countries.USA.leaderName, 'Donald Trump');
   assert.equal(state.countries.DEU.leaderName, 'Friedrich Merz');
   assert.equal(formatTurnDate(state.year, state.month, state.day), '15 Şubat 2026');
+  // Zero legacy laggy army units spawned in CampaignState
+  assert.equal(state.armies.length, 0);
 
   // Construct factory in Ankara
   const factory = bundle.config.buildings[0];
@@ -174,17 +176,15 @@ test('2026 campaign creation, building construction, unit recruitment, army marc
   state = bRes.next;
   assert.equal(state.cities.ankara.buildings?.length, ankaraBuildingsBefore + 1);
 
-  // Recruit armored brigade in Ankara
-  const armor = bundle.config.unitTypes[1];
-  const recRes = recruitArmyUnit(state, 'ankara', armor);
-  assert.equal(recRes.ok, true);
-  state = recRes.next;
-  const ankaraArmy = state.armies.find((a) => a.provinceId === 'ankara' && a.countryId === 'TUR');
-  assert.ok(ankaraArmy && ankaraArmy.strength >= 52);
+  // Initialize zero-lag MilitaryStore & verify strict Peace-State Lock on Athens
+  const store = createInitialMilitaryStore(state);
+  assert.equal(store.armies.length, 3);
+  const firstArmy = store.armies[0];
 
-  // Peaceful invasion of foreign province must be strictly blocked before formal War Declaration
-  const blockedMove = orderArmyMove(state, ankaraArmy!.id, 'athens');
-  assert.equal(blockedMove.ok, false);
+  const blockedAttack = resolveInstantCombat(store, state, firstArmy.id, 'athens');
+  assert.equal(blockedAttack.ok, false);
+  const blockedStrike = executeRemoteStrike(store, state, 'athens', 'airstrike');
+  assert.equal(blockedStrike.ok, false);
   assert.notEqual(state.relations.GRC.status, 'war');
   assert.equal(state.cities.athens.countryId, 'GRC');
 
@@ -200,14 +200,6 @@ test('2026 campaign creation, building construction, unit recruitment, army marc
   state = warRes.next;
   assert.equal(state.relations.GRC.status, 'war');
   assert.equal(state.countries.TUR.stability, stabilityBeforeWar);
-
-  // Now marching strong Turkish army to capture Athens succeeds
-  const moveRes = orderArmyMove(state, ankaraArmy!.id, 'athens');
-  assert.equal(moveRes.ok, true);
-  state = moveRes.next;
-
-  state = resolveMarchingArmies(state, bundle.config, 1.0);
-  assert.equal(state.cities.athens.countryId, 'TUR');
 });
 
 test('Economy policy, diplomacy, laws, covert operations, events, and win/loss evaluation', () => {
@@ -332,9 +324,9 @@ test('Global Natural Earth Admin-1 dataset includes all 81 Turkish provinces, 51
   assert.ok(matIrq.next.countries.IRQ, 'Parent minor country IRQ should be lazily created');
   assert.equal(matIrq.next.relations.IRQ.status, 'neutral');
 
-  // Marching into newly materialized foreign province must still enforce War Declaration rule
-  const turArmy = matIrq.next.armies.find((a) => a.countryId === 'TUR')!;
-  const blocked = orderArmyMove(matIrq.next, turArmy.id, matIrq.cityId);
+  // Instant combat into newly materialized foreign province must still enforce War Declaration rule
+  const store = createInitialMilitaryStore(matIrq.next);
+  const blocked = resolveInstantCombat(store, matIrq.next, store.armies[0].id, matIrq.cityId);
   assert.equal(blocked.ok, false);
 });
 
@@ -442,135 +434,114 @@ test('Foreign Country HOI4 Diplomacy: improve_relations and establish_intel acti
   assert.equal(state.relations.GRC.intelNetworkLevel, intelBefore + 25);
 });
 
-test('TSK 4-Tier Military Hierarchy, Division Designer, Split/Merge, and Kışla recruitment bonus', () => {
+test('Modern Age Defense Industry: 6 force classes production, Lv 1->10 tech upgrades, and commander reinforcement', () => {
   const bundle = loadLiveDataFixture();
-  let state = createInitialCampaign(bundle, 'TUR');
+  const state = createInitialCampaign(bundle, 'TUR');
+  const richPlayer = {
+    ...state.countries.TUR,
+    treasury: 5000,
+    manpower: 500000,
+    techPoints: 200,
+  };
+  const store = createInitialMilitaryStore(state);
 
-  // Verify authentic 4-tier Turkish Order of Battle
-  const turArmies = state.armies.filter((a) => a.countryId === 'TUR');
-  assert.ok(turArmies.some((a) => a.echelon === 'army' && a.name.includes('1. Ordu')));
-  assert.ok(turArmies.some((a) => a.echelon === 'army' && a.name.includes('Ege Ordusu')));
-  assert.ok(turArmies.some((a) => a.echelon === 'corps' && a.name.includes('7. Kolordu')));
-  assert.ok(turArmies.some((a) => a.echelon === 'division' && a.name.includes('3. Piyade Tümeni')));
-  assert.ok(turArmies.some((a) => a.echelon === 'brigade' && a.name.includes('Komando')));
+  // Produce all 6 force classes into Ready Reserve Pool
+  assert.equal(FORCE_CLASS_ORDER.length, 6);
+  for (const forceId of FORCE_CLASS_ORDER) {
+    const before = store.reservePool[forceId];
+    const res = produceForceUnit(store, richPlayer, forceId, 2);
+    assert.equal(res.ok, true, `Production failed for ${forceId}`);
+    assert.ok(store.reservePool[forceId] > before);
+  }
 
-  // Division Designer stats respond dynamically to Tank, Artillery, and Logistics battalions
-  const baseStats = computeCompositionStats(
-    'brigade',
-    { infantry_bn: 2, tank_bn: 0, artillery_bn: 1, uav_co: 1, aa_bn: 1, logistics_co: 1 },
-    null
-  );
-  const heavyStats = computeCompositionStats(
-    'brigade',
-    { infantry_bn: 2, tank_bn: 3, artillery_bn: 2, uav_co: 1, aa_bn: 1, logistics_co: 1 },
-    null
-  );
-  const logiStats = computeCompositionStats(
-    'brigade',
-    { infantry_bn: 2, tank_bn: 3, artillery_bn: 2, uav_co: 1, aa_bn: 1, logistics_co: 3 },
-    null
-  );
-  assert.ok(heavyStats.firepower > baseStats.firepower);
-  assert.ok(heavyStats.armor > baseStats.armor);
-  assert.ok(heavyStats.supplyUse > baseStats.supplyUse);
-  assert.ok(logiStats.supplyUse < heavyStats.supplyUse);
+  // Upgrade infantry and armor tech levels from Lv 1 -> Lv 3
+  assert.equal(store.techLevels.infantry, 1);
+  const u1 = upgradeForceTech(store, richPlayer, 'infantry');
+  assert.equal(u1.ok, true);
+  assert.equal(u1.newLevel, 2);
+  const u2 = upgradeForceTech(store, richPlayer, 'infantry');
+  assert.equal(u2.ok, true);
+  assert.equal(u2.newLevel, 3);
+  assert.equal(store.techLevels.infantry, 3);
 
-  // Split Division -> 2 Brigades, then Merge 2 Brigades -> 1 Division
-  const division = turArmies.find((a) => a.echelon === 'division')!;
-  const countBeforeSplit = state.armies.length;
-  const splitRes = splitArmyUnit(state, division.id);
-  assert.equal(splitRes.ok, true);
-  state = splitRes.next;
-  assert.equal(state.armies.length, countBeforeSplit + 1);
+  // Recruit a new HOI4 Commander (4th Army) & transfer reserve armor + infantry into it
+  const countBefore = store.armies.length;
+  const rec = recruitNewCommanderArmy(store, richPlayer);
+  assert.equal(rec.ok, true);
+  assert.ok(rec.army);
+  assert.equal(store.armies.length, countBefore + 1);
 
-  const splitBrigades = state.armies.filter((a) => a.id.startsWith(`${division.id}-`));
-  assert.equal(splitBrigades.length, 2);
-  assert.equal(splitBrigades[0].echelon, 'brigade');
-
-  const mergeRes = mergeArmyUnits(state, splitBrigades[0].id, splitBrigades[1].id);
-  assert.equal(mergeRes.ok, true);
-  state = mergeRes.next;
-  assert.equal(state.armies.length, countBeforeSplit);
-  assert.equal(
-    state.armies.find((a) => a.id === splitBrigades[0].id)?.echelon,
-    'division'
-  );
-
-  // Recruit from template in Ankara (which starts with b_barracks_training -> -15% cost & veteran XP 35)
-  assert.ok(state.cities.ankara.buildings?.includes('b_barracks_training'));
-  const tpl = state.divisionTemplates[0];
-  const recRes = recruitFromTemplate(state, 'ankara', tpl.id, null);
-  assert.equal(recRes.ok, true);
-  state = recRes.next;
-  const recruited = state.armies.find((a) => a.id === recRes.unitId)!;
-  assert.ok(recruited);
-  assert.equal(recruited.experience, 35);
-  assert.equal(recruited.morale, 94);
+  const tanksBefore = rec.army!.forces.armor;
+  const reserveTanksBefore = store.reservePool.armor;
+  const xfer = transferForceBetweenReserveAndArmy(store, rec.army!.id, 'armor', 2);
+  assert.equal(xfer.ok, true);
+  assert.equal(rec.army!.forces.armor, tanksBefore + xfer.moved);
+  assert.equal(store.reservePool.armor, reserveTanksBefore - xfer.moved);
 });
 
-test('Ranked Commanders (rank enforcement + XP promotion), Tactical Orders, HOI4 Battle Plans, and Radar Fog of War', () => {
+test('HOI4 1-Click Auto Border Deployment, Remote Strikes (air/missile/blockade), and Instant Conquest Frontline Advance', () => {
   const bundle = loadLiveDataFixture();
   let state = createInitialCampaign(bundle, 'TUR');
+  state = {
+    ...state,
+    countries: {
+      ...state.countries,
+      TUR: { ...state.countries.TUR, treasury: 3000, diplomacyPoints: 50 },
+    },
+  };
+  const store = createInitialMilitaryStore(state);
 
-  // Rank enforcement: Tuğgeneral cannot command an Ordu, but CAN command a Tugay
-  const brigadier = state.commanders.find((c) => c.rank === 'brigadier')!;
-  const firstArmy = state.armies.find((a) => a.countryId === 'TUR' && a.echelon === 'army')!;
-  const brigade = state.armies.find((a) => a.countryId === 'TUR' && a.echelon === 'brigade')!;
+  // 1-Click Auto Border Deployment against Greece distributes army evenly across western border provinces
+  const army = store.armies[0];
+  const dep = deployCommanderToBorder(store, state, army.id, 'GRC');
+  assert.equal(dep.ok, true);
+  assert.ok(dep.assignedProvinceIds.length >= 2);
+  assert.equal(army.order, 'border_watch');
+  assert.equal(army.targetCountryId, 'GRC');
 
-  const blockedAssign = assignCommanderToUnit(state, brigadier.id, firstArmy.id);
-  assert.equal(blockedAssign.ok, false);
+  // Verify equal per-province garrison share & passive fortification tick
+  const firstBorderProv = dep.assignedProvinceIds[0];
+  const garrisons = getProvinceBorderGarrison(store, firstBorderProv);
+  assert.ok(garrisons.some((g) => g.army.id === army.id));
+  const fortBefore = army.fortification;
+  tickMilitaryStorePassive(store);
+  assert.ok(army.fortification > fortBefore);
 
-  const okAssign = assignCommanderToUnit(state, brigadier.id, brigade.id);
-  assert.equal(okAssign.ok, true);
-  state = okAssign.next;
+  // Recall to reserve clears frontline cleanly, then redeploy to GRC
+  const recRes = recallCommanderToReserve(store, army.id);
+  assert.equal(recRes.ok, true);
+  assert.equal(army.assignedProvinceIds.length, 0);
+  deployCommanderToBorder(store, state, army.id, 'GRC');
 
-  // Promote eligible officer (XP >= 100) from Tuğgeneral -> Tümgeneral
-  const promotable = state.commanders.find((c) => c.rank === 'brigadier' && c.xp >= 100)!;
-  assert.ok(promotable, 'Starter pool must include at least one promotion-ready officer');
-  const promoRes = promoteCommander(state, promotable.id);
-  assert.equal(promoRes.ok, true);
-  state = promoRes.next;
-  assert.equal(
-    state.commanders.find((c) => c.id === promotable.id)?.rank,
-    'major_general'
-  );
-
-  // Peacetime Tactical Orders: border_patrol & entrench accumulate effects across simulation ticks
-  const orderRes = setArmyOrder(state, brigade.id, 'entrench');
-  assert.equal(orderRes.ok, true);
-  state = orderRes.next;
-  state = advanceSimulationStep(state, bundle.events, bundle.config, 10);
-  const entrenchedUnit = state.armies.find((a) => a.id === brigade.id)!;
-  assert.ok(entrenchedUnit.entrenchment > 0, 'Entrenchment order must build fortification bonus');
-
-  // Draw HOI4 Battle Plan for Ege Ordusu targeting Athens
-  const egeArmy = state.armies.find((a) => a.countryId === 'TUR' && a.name.includes('Ege'))!;
-  state = upsertBattlePlan(state, egeArmy.id, { frontlineProvinceId: 'izmir' });
-  state = upsertBattlePlan(state, egeArmy.id, { targetProvinceId: 'athens' });
-  const plan = state.battlePlans.find((p) => p.armyId === egeArmy.id)!;
-  assert.ok(plan);
-  assert.deepEqual(plan.frontlineProvinceIds, ['izmir']);
-  assert.deepEqual(plan.targetProvinceIds, ['athens']);
-
-  // Executing battle plan MUST be blocked before formal War Declaration
-  const blockedPlan = executeBattlePlan(state, plan.id);
-  assert.equal(blockedPlan.ok, false);
-
-  // After Casus Belli + War Declaration, executing battle plan dispatches the army!
+  // Declare formal War on Greece
   state = applyDiplomaticAction(state, 'GRC', 'fabricate_cb').next;
   state = applyDiplomaticAction(state, 'GRC', 'war').next;
-  const execPlan = executeBattlePlan(state, plan.id);
-  assert.equal(execPlan.ok, true);
-  state = execPlan.next;
-  assert.equal(state.armies.find((a) => a.id === egeArmy.id)?.targetProvinceId, 'athens');
+  assert.equal(state.relations.GRC.status, 'war');
 
-  // Radar Fog of War: distant foreign army (e.g. USA/CHN) starts hidden until intel network >= 25%
-  const distantEnemy = state.armies.find((a) => a.countryId === 'USA' || a.countryId === 'CHN')!;
-  assert.ok(distantEnemy);
-  assert.equal(isEnemyArmyRevealedByRadar(state, distantEnemy), false);
-  const intelBoost = applyDiplomaticAction(state, distantEnemy.countryId, 'establish_intel');
-  assert.equal(intelBoost.ok, true);
-  assert.equal(isEnemyArmyRevealedByRadar(intelBoost.next, distantEnemy), true);
+  // Stack Remote Strikes (Airstrike + Ballistic Missile + Naval Blockade) to weaken Athens defense
+  const s1 = executeRemoteStrike(store, state, 'athens', 'airstrike');
+  assert.equal(s1.ok, true);
+  const s2 = executeRemoteStrike(store, state, 'athens', 'ballistic_missile');
+  assert.equal(s2.ok, true);
+  const s3 = executeRemoteStrike(store, state, 'athens', 'naval_blockade');
+  assert.equal(s3.ok, true);
+  assert.ok((store.cityDebuffs.athens?.defensePenalty ?? 0) >= 50);
+  assert.equal(store.cityDebuffs.athens?.blockaded, true);
+
+  // Boost attacking army heavily from reserve so conquest is guaranteed, then execute Instant Combat
+  army.forces.infantry += 90000;
+  army.forces.armor += 260;
+  army.forces.artillery += 140;
+  army.forces.air_uav += 80;
+
+  const battle = resolveInstantCombat(store, state, army.id, 'athens');
+  assert.equal(battle.ok, true);
+  assert.equal(battle.report?.winner, 'attacker');
+  assert.equal(battle.capturedProvinceId, 'athens');
+  assert.ok(store.lastCombatReport?.captured);
+  // Conquered province is automatically folded into the commander's frontline!
+  assert.ok(army.assignedProvinceIds.includes('athens'));
+  assert.equal(store.cityDebuffs.athens, undefined);
 });
 
 test('Intelligence HQ: Real 2026 agencies, 4 directorates, graduated dossier (25/50/75/100%), and covert proxy party funding', () => {

@@ -1,12 +1,11 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { Crosshair, Play, Swords, X } from 'lucide-react';
 import { AboutModal } from './components/AboutModal';
-import { ArmyCommandPanel } from './components/ArmyCommandPanel';
 import { BootOverlay } from './components/BootOverlay';
+import { CommanderBottomBar } from './components/CommanderBottomBar';
+import { DefenseIndustryPanel } from './components/DefenseIndustryPanel';
 import { EventModal } from './components/EventModal';
 import { ForeignCountryPanel } from './components/ForeignCountryPanel';
 import { GameHUD } from './components/GameHUD';
-import { GeneralStaffPanel } from './components/GeneralStaffPanel';
 import { IntelligenceAgencyPanel } from './components/IntelligenceAgencyPanel';
 import { MainMenu } from './components/MainMenu';
 import { MinistriesCommandPanel } from './components/MinistriesCommandPanel';
@@ -19,62 +18,59 @@ import { StateGovernancePanel } from './components/StateGovernancePanel';
 import { StatusModal } from './components/StatusModal';
 import {
   WorldMapCanvas,
-  type BattlePlanDrawMode,
   type WorldMapHandle,
 } from './components/WorldMapCanvas';
 import {
   resolveAdmin1BaseColor,
   type Admin1ProvinceShape,
 } from './game/admin1Loader';
-import {
-  createInitialCommanders,
-  createInitialDivisionTemplates,
-} from './game/militaryData';
 import { createInitialIntelligenceState } from './game/intelligenceData';
+import {
+  computeInventoryCombatPower,
+  createInitialMilitaryStore,
+  deployCommanderToBorder,
+  executeRemoteStrike,
+  getCountryTotalMilitarySummary,
+  getNearestNeighborCountries,
+  getProvinceBorderGarrison,
+  pickFrontlineEnemyTargetProvince,
+  produceForceUnit,
+  recallCommanderToReserve,
+  recruitNewCommanderArmy,
+  resolveInstantCombat,
+  tickMilitaryStorePassive,
+  transferForceBetweenReserveAndArmy,
+  upgradeForceTech,
+} from './game/militaryStore';
 import {
   advanceSimulationStep,
   applyDiplomaticAction,
   applyEventChoice,
   applyLobbyDeal,
-  assignCommanderToUnit,
   boostInfiltrationNetwork,
   constructBuildingInProvince,
   createCovertProxyParty,
   createInitialCampaign,
-  deleteBattlePlan,
   deployIntelAgent,
   dismissActiveEvent,
   enactGovernanceLaw,
-  executeBattlePlan,
   executeCovertOperation,
   executeMinistryAction,
   fundCovertProxyParty,
-  isEnemyArmyRevealedByRadar,
   launchSpyOperation,
   materializeAdmin1Province,
-  mergeArmyUnits,
   openPendingEvent,
-  orderArmyMove,
-  promoteCommander,
-  reassignArmyParent,
-  recruitArmyUnit,
-  recruitFromTemplate,
   resolveForeignSpyThreat,
   runCounterIntelSweep,
-  saveDivisionTemplate,
-  setArmyOrder,
   setNationalFocus,
-  splitArmyUnit,
   toggleLaw,
   toggleResearchSlot,
-  updateArmyComposition,
   updateCabinetMember,
   updateEconomyPolicy,
   updateIntelDirectorateBudget,
   updateMinistryBudget,
   updatePoliticalPolicy,
   upgradeIntelDirectorate,
-  upsertBattlePlan,
 } from './game/simulation';
 import {
   deleteSaveSlot,
@@ -88,16 +84,15 @@ import { soundEngine } from './services/SoundEngine';
 import { updateManager, type UpdateProgress } from './services/UpdateManager';
 import type {
   AppScreenState,
-  ArmyOrderType,
   AssassinationTargetRole,
   BuildingDef,
   CabinetState,
   CampaignState,
   CovertOperationDef,
   DiplomaticActionType,
-  DivisionTemplate,
   EconomyPolicy,
   EventChoice,
+  ForceClassId,
   GameSettings,
   GovernanceLawDef,
   IntelDirectorateId,
@@ -105,22 +100,21 @@ import type {
   LobbyDealType,
   MapLayerMode,
   MapPulse,
+  MilitaryStoreState,
   MinistryActionDef,
   MinistryId,
   MinistryTab,
   ParliamentVoteResult,
   PoliticalPolicies,
   ProxyPartyIdeology,
+  RemoteStrikeType,
   SaveSlotMeta,
   SelectionTarget,
   SpyOperationType,
-  UnitComposition,
-  UnitTypeDef,
 } from './types/game';
 
 import { getIntelligenceEmblem, getStateCoatOfArms } from './game/emblemRegistry';
 import { warmImageBatch } from './services/imageCache';
-import type { BattlePlan } from './types/game';
 
 type ActiveOverlay =
   | null
@@ -132,7 +126,6 @@ type ActiveOverlay =
   | 'exit';
 
 const LAYER_ORDER: MapLayerMode[] = ['political', 'stability', 'shadow', 'economy'];
-const EMPTY_BATTLE_PLANS: BattlePlan[] = [];
 
 export default function App() {
   const [screen, setScreen] = useState<AppScreenState>('boot');
@@ -151,14 +144,11 @@ export default function App() {
 
   const [campaign, setCampaign] = useState<CampaignState | null>(null);
   const [selectedTarget, setSelectedTarget] = useState<SelectionTarget | null>(null);
-  const [selectedArmyId, setSelectedArmyId] = useState<string | null>(null);
+  const [selectedCommanderArmyId, setSelectedCommanderArmyId] = useState<string | null>(null);
+  const [borderDeployArmyId, setBorderDeployArmyId] = useState<string | null>(null);
+  const [militaryUiTick, setMilitaryUiTick] = useState(0);
   const [activeMinistry, setActiveMinistry] = useState<MinistryTab>(null);
-  const [hqInitialSubTab, setHqInitialSubTab] = useState<
-    'hierarchy' | 'commanders' | 'designer' | 'plans'
-  >('hierarchy');
-  const [hqEditingUnitId, setHqEditingUnitId] = useState<string | null>(null);
   const [intelTargetCountryId, setIntelTargetCountryId] = useState<string | null>(null);
-  const [battlePlanDrawMode, setBattlePlanDrawMode] = useState<BattlePlanDrawMode | null>(null);
   const [isPoliticalOpen, setIsPoliticalOpen] = useState(false);
   const [layerMode, setLayerMode] = useState<MapLayerMode>('political');
   const [isRunning, setIsRunning] = useState(false);
@@ -172,11 +162,13 @@ export default function App() {
   const feedbackTimerRef = useRef<number | null>(null);
   const campaignRef = useRef<CampaignState | null>(campaign);
   campaignRef.current = campaign;
-  const selectedArmyIdRef = useRef<string | null>(selectedArmyId);
-  selectedArmyIdRef.current = selectedArmyId;
-  const battlePlanDrawModeRef = useRef<BattlePlanDrawMode | null>(battlePlanDrawMode);
-  battlePlanDrawModeRef.current = battlePlanDrawMode;
-  const prevRevealedSetRef = useRef<Set<string>>(new Set());
+  // Zero-lag central military store (lives in ref; never triggers React re-renders on map frames or sim ticks)
+  const militaryStoreRef = useRef<MilitaryStoreState | null>(null);
+
+  const bumpMilitaryUi = useCallback(() => {
+    setMilitaryUiTick((v) => v + 1);
+    mapRef.current?.requestRedraw();
+  }, []);
 
   const showToast = useCallback((msg: string) => {
     setActionFeedback(msg);
@@ -228,14 +220,14 @@ export default function App() {
   const startNewCampaign = useCallback(
     (dataBundle: LiveDataBundle, countryId?: string, initialZoom = 1.6) => {
       const nextCampaign = createInitialCampaign(dataBundle, countryId);
+      militaryStoreRef.current = createInitialMilitaryStore(nextCampaign);
       setCampaign(nextCampaign);
       setSelectedTarget(null);
-      setSelectedArmyId(null);
+      setSelectedCommanderArmyId(null);
+      setBorderDeployArmyId(null);
+      setMilitaryUiTick((v) => v + 1);
       setActiveMinistry(null);
-      setHqInitialSubTab('hierarchy');
-      setHqEditingUnitId(null);
       setIntelTargetCountryId(null);
-      setBattlePlanDrawMode(null);
       setIsPoliticalOpen(false);
       setIsRunning(false);
       setSimSpeed(1);
@@ -331,6 +323,10 @@ export default function App() {
       setCampaign((prev) => {
         if (!prev) return prev;
         const next = advanceSimulationStep(prev, bundle.events, bundle.config, 5);
+        if (next.turn > prev.turn && militaryStoreRef.current) {
+          // Passive fortification & AI recovery directly in ref (zero React re-renders)
+          tickMilitaryStorePassive(militaryStoreRef.current);
+        }
         if (next.pendingEvents.length > prev.pendingEvents.length) {
           soundEngine.playCrisisAlert();
         }
@@ -370,10 +366,10 @@ export default function App() {
           e.preventDefault();
           if (campaign?.activeEvent) {
             setCampaign((prev) => (prev ? dismissActiveEvent(prev) : prev));
-          } else if (battlePlanDrawMode) {
-            setBattlePlanDrawMode(null);
-          } else if (selectedArmyId) {
-            setSelectedArmyId(null);
+          } else if (borderDeployArmyId) {
+            setBorderDeployArmyId(null);
+          } else if (selectedCommanderArmyId) {
+            setSelectedCommanderArmyId(null);
           } else if (isPoliticalOpen) {
             setIsPoliticalOpen(false);
           } else if (activeMinistry) {
@@ -417,8 +413,8 @@ export default function App() {
     activeMinistry,
     isPoliticalOpen,
     selectedTarget,
-    selectedArmyId,
-    battlePlanDrawMode,
+    selectedCommanderArmyId,
+    borderDeployArmyId,
     campaign?.activeEvent,
   ]);
 
@@ -460,15 +456,11 @@ export default function App() {
 
   const handleSelectMinistry = useCallback((tab: MinistryTab) => {
     soundEngine.playClick();
-    if (tab === 'military') {
-      setHqInitialSubTab('hierarchy');
-      setHqEditingUnitId(null);
-    }
     setActiveMinistry(tab);
     if (tab !== null) {
       setIsPoliticalOpen(false);
       setSelectedTarget(null);
-      setBattlePlanDrawMode(null);
+      setBorderDeployArmyId(null);
     }
   }, []);
 
@@ -481,32 +473,18 @@ export default function App() {
     }
   }, []);
 
-  const handleSelectArmy = useCallback((armyId: string | null) => {
-    setSelectedArmyId(armyId);
-    if (armyId) {
+  const handleSelectCommanderArmy = useCallback((armyId: string | null) => {
+    setSelectedCommanderArmyId(armyId);
+    if (!armyId) {
+      setBorderDeployArmyId(null);
+    } else {
       soundEngine.playSelectRegion();
     }
+    mapRef.current?.requestRedraw();
   }, []);
 
-  const handleOrderArmyMove = useCallback(
-    (armyId: string, targetProvinceId: string) => {
-      const current = campaignRef.current;
-      if (!current) return;
-      const res = orderArmyMove(current, armyId, targetProvinceId);
-      showToast(res.message);
-      if (res.ok) {
-        soundEngine.playTurnAdvance();
-        setCampaign(res.next);
-        setSelectedArmyId(null);
-        const city = res.next.cities[targetProvinceId];
-        if (city) emitPulse(city.lon, city.lat, '#EAB308');
-      }
-    },
-    [emitPulse, showToast]
-  );
-
   const handleSelectAdmin1Province = useCallback(
-    (prov: Admin1ProvinceShape, hasSelectedArmy: boolean) => {
+    (prov: Admin1ProvinceShape) => {
       const current = campaignRef.current;
       if (!current) return;
       const materialized = materializeAdmin1Province(current, {
@@ -520,27 +498,10 @@ export default function App() {
         area: prov.area,
         baseColor: resolveAdmin1BaseColor(prov.countryIso3),
       });
-
-      const activeArmyId = selectedArmyIdRef.current;
-      if (hasSelectedArmy && activeArmyId) {
-        const moveRes = orderArmyMove(materialized.next, activeArmyId, materialized.cityId);
-        showToast(moveRes.message);
-        if (moveRes.ok) {
-          soundEngine.playTurnAdvance();
-          setCampaign(moveRes.next);
-          setSelectedArmyId(null);
-          const city = moveRes.next.cities[materialized.cityId];
-          if (city) emitPulse(city.lon, city.lat, '#EAB308');
-        } else {
-          setCampaign(materialized.next);
-        }
-        return;
-      }
-
       setCampaign(materialized.next);
       handleSelectTarget({ type: 'city', id: materialized.cityId });
     },
-    [emitPulse, handleSelectTarget, showToast]
+    [handleSelectTarget]
   );
 
   const handleConstructBuilding = (provinceId: string, building: BuildingDef) => {
@@ -553,39 +514,6 @@ export default function App() {
       const city = res.next.cities[provinceId];
       if (city) emitPulse(city.lon, city.lat, '#5cd67a');
     }
-  };
-
-  const handleRecruitUnit = (provinceId: string, unitType: UnitTypeDef) => {
-    if (!campaign) return;
-    const res = recruitArmyUnit(campaign, provinceId, unitType);
-    showToast(res.message);
-    if (res.ok) {
-      soundEngine.playTurnAdvance();
-      setCampaign(res.next);
-      const city = res.next.cities[provinceId];
-      if (city) emitPulse(city.lon, city.lat, '#78b7e8');
-    }
-  };
-
-  const handleUpgradeMilitaryTech = () => {
-    if (!campaign) return;
-    const player = campaign.countries[campaign.playerCountryId];
-    if (!player || player.techPoints < 20 || player.treasury < 180) return;
-    soundEngine.playClick();
-    setCampaign({
-      ...campaign,
-      militaryTechLevel: campaign.militaryTechLevel + 1,
-      countries: {
-        ...campaign.countries,
-        [campaign.playerCountryId]: {
-          ...player,
-          techPoints: Number((player.techPoints - 20).toFixed(1)),
-          treasury: player.treasury - 180,
-          militaryPower: Math.min(100, player.militaryPower + 4),
-        },
-      },
-    });
-    showToast(`Askeri teknoloji Sv. ${campaign.militaryTechLevel + 1} seviyesine yükseltildi.`);
   };
 
   const handleUpdateCabinet = (role: keyof CabinetState, memberName: string) => {
@@ -781,217 +709,336 @@ export default function App() {
     setCampaign(updateMinistryBudget(campaign, ministryId, budget));
   };
 
-  const handleFocusArmy = (armyId: string, provinceId: string) => {
-    if (!campaign) return;
-    const city = campaign.cities[provinceId];
-    setSelectedArmyId(armyId);
-    setActiveMinistry(null);
-    setIsPoliticalOpen(false);
-    if (city) {
-      setSelectedTarget({ type: 'city', id: provinceId });
-      mapRef.current?.focusLonLat(city.lon, city.lat, 4.4);
-    }
-  };
+  // ==================== MODERN AGE + HOI4 ZERO-LAG MILITARY HANDLERS ====================
 
-  // ==================== GENERAL STAFF & TACTICAL MILITARY HANDLERS ====================
+  const handleProduceForce = useCallback(
+    (forceId: ForceClassId, batches: number) => {
+      const current = campaignRef.current;
+      const store = militaryStoreRef.current;
+      if (!current || !store) return;
+      const player = current.countries[current.playerCountryId];
+      if (!player) return;
 
-  const handleSetArmyOrder = (armyId: string, order: ArmyOrderType) => {
-    if (!campaign) return;
-    const res = setArmyOrder(campaign, armyId, order);
-    showToast(res.message);
-    if (res.ok) {
+      const res = produceForceUnit(store, player, forceId, batches);
+      showToast(res.message);
+      if (!res.ok) return;
+
       soundEngine.playClick();
-      setCampaign(res.next);
-    }
-  };
+      setCampaign((prev) => {
+        if (!prev) return prev;
+        const p = prev.countries[prev.playerCountryId];
+        if (!p) return prev;
+        return {
+          ...prev,
+          countries: {
+            ...prev.countries,
+            [prev.playerCountryId]: {
+              ...p,
+              treasury: p.treasury - res.goldSpent,
+              manpower: Math.max(0, p.manpower - res.manpowerSpent),
+            },
+          },
+        };
+      });
+      bumpMilitaryUi();
+    },
+    [bumpMilitaryUi, showToast]
+  );
 
-  const handleAssignCommander = (commanderId: string, unitId: string | null) => {
-    if (!campaign) return;
-    const res = assignCommanderToUnit(campaign, commanderId, unitId);
-    showToast(res.message);
-    if (res.ok) {
-      soundEngine.playClick();
-      setCampaign(res.next);
-    }
-  };
+  const handleUpgradeForceTech = useCallback(
+    (forceId: ForceClassId) => {
+      const current = campaignRef.current;
+      const store = militaryStoreRef.current;
+      if (!current || !store) return;
+      const player = current.countries[current.playerCountryId];
+      if (!player) return;
 
-  const handlePromoteCommander = (commanderId: string) => {
-    if (!campaign) return;
-    const res = promoteCommander(campaign, commanderId);
-    showToast(res.message);
-    if (res.ok) {
+      const res = upgradeForceTech(store, player, forceId);
+      showToast(res.message);
+      if (!res.ok) return;
+
       soundEngine.playTurnAdvance();
-      setCampaign(res.next);
-    }
-  };
+      setCampaign((prev) => {
+        if (!prev) return prev;
+        const p = prev.countries[prev.playerCountryId];
+        if (!p) return prev;
+        return {
+          ...prev,
+          militaryTechLevel: Math.max(prev.militaryTechLevel, res.newLevel),
+          countries: {
+            ...prev.countries,
+            [prev.playerCountryId]: {
+              ...p,
+              treasury: p.treasury - res.goldSpent,
+              techPoints: Number(Math.max(0, p.techPoints - res.techSpent).toFixed(1)),
+              militaryPower: Math.min(100, p.militaryPower + 1),
+            },
+          },
+        };
+      });
+      bumpMilitaryUi();
+    },
+    [bumpMilitaryUi, showToast]
+  );
 
-  const handleUpdateUnitComposition = (armyId: string, composition: UnitComposition) => {
-    if (!campaign) return;
-    const res = updateArmyComposition(campaign, armyId, composition);
+  const handleRecruitNewArmy = useCallback(() => {
+    const current = campaignRef.current;
+    const store = militaryStoreRef.current;
+    if (!current || !store) return;
+    const player = current.countries[current.playerCountryId];
+    if (!player) return;
+
+    const res = recruitNewCommanderArmy(store, player);
     showToast(res.message);
-    if (res.ok) {
-      soundEngine.playClick();
-      setCampaign(res.next);
-    }
-  };
+    if (!res.ok || !res.army) return;
 
-  const handleSaveTemplate = (template: DivisionTemplate) => {
-    if (!campaign) return;
-    soundEngine.playClick();
-    setCampaign(saveDivisionTemplate(campaign, template));
-    showToast(`"${template.name}" birlik şablonu Genelkurmay kayıtlarına işlendi.`);
-  };
+    soundEngine.playTurnAdvance();
+    setCampaign((prev) => {
+      if (!prev) return prev;
+      const p = prev.countries[prev.playerCountryId];
+      if (!p) return prev;
+      return {
+        ...prev,
+        countries: {
+          ...prev.countries,
+          [prev.playerCountryId]: {
+            ...p,
+            treasury: p.treasury - res.goldSpent,
+          },
+        },
+      };
+    });
+    setSelectedCommanderArmyId(res.army.id);
+    bumpMilitaryUi();
+  }, [bumpMilitaryUi, showToast]);
 
-  const handleRecruitFromTemplate = (
-    provinceId: string,
-    templateId: string,
-    parentId: string | null
-  ) => {
-    if (!campaign) return;
-    const res = recruitFromTemplate(campaign, provinceId, templateId, parentId);
-    showToast(res.message);
-    if (res.ok) {
-      soundEngine.playTurnAdvance();
-      setCampaign(res.next);
-      const city = res.next.cities[provinceId];
-      if (city) emitPulse(city.lon, city.lat, '#38bdf8');
-    }
-  };
-
-  const handleSplitUnit = (armyId: string) => {
-    if (!campaign) return;
-    const res = splitArmyUnit(campaign, armyId);
-    showToast(res.message);
-    if (res.ok) {
-      soundEngine.playClick();
-      setCampaign(res.next);
-      if (selectedArmyId === armyId) setSelectedArmyId(null);
-    }
-  };
-
-  const handleMergeUnits = (primaryId: string, secondaryId: string) => {
-    if (!campaign) return;
-    const res = mergeArmyUnits(campaign, primaryId, secondaryId);
-    showToast(res.message);
-    if (res.ok) {
-      soundEngine.playTurnAdvance();
-      setCampaign(res.next);
-    }
-  };
-
-  const handleReassignParent = (armyId: string, newParentId: string | null) => {
-    if (!campaign) return;
-    const res = reassignArmyParent(campaign, armyId, newParentId);
-    showToast(res.message);
-    if (res.ok) {
-      soundEngine.playClick();
-      setCampaign(res.next);
-    }
-  };
-
-  const handleStartDrawBattlePlan = (armyId: string, step: 'frontline' | 'target') => {
-    if (!campaign) return;
-    soundEngine.playClick();
-    setActiveMinistry(null);
-    setIsPoliticalOpen(false);
-    setSelectedArmyId(armyId);
-    setBattlePlanDrawMode({ armyId, step });
-    const unit = campaign.armies.find((a) => a.id === armyId);
-    const city = unit ? campaign.cities[unit.provinceId] : null;
-    if (city) {
-      mapRef.current?.focusLonLat(city.lon, city.lat, 3.6);
-    }
-    showToast(
-      step === 'frontline'
-        ? 'Cephe Hattı Çizimi: Haritada dost sınır illerine tıklayın.'
-        : 'Taarruz Oku Çizimi: Haritada hedef düşman illerine tıklayın.'
-    );
-  };
-
-  const applyBattlePlanProvincePick = useCallback(
-    (workingCampaign: CampaignState, provinceId: string) => {
-      const mode = battlePlanDrawModeRef.current;
-      if (!mode) return;
-      const city = workingCampaign.cities[provinceId];
-      if (!city) return;
-
-      if (mode.step === 'frontline') {
-        if (city.countryId !== workingCampaign.playerCountryId) {
-          showToast('Cephe hattı yalnızca kendi topraklarınız üzerine çizilebilir.');
-          setCampaign(workingCampaign);
-          return;
-        }
-        const next = upsertBattlePlan(workingCampaign, mode.armyId, {
-          frontlineProvinceId: provinceId,
-        });
-        soundEngine.playSelectRegion();
-        setCampaign(next);
-        emitPulse(city.lon, city.lat, '#38bdf8');
-        showToast(`${city.name} cephe hattına işlendi. Şimdi "Taarruz Oku" seçip hedef belirleyebilirsiniz.`);
-      } else {
-        if (city.countryId === workingCampaign.playerCountryId) {
-          showToast('Taarruz hedefi olarak yabancı/düşman bir il seçin.');
-          setCampaign(workingCampaign);
-          return;
-        }
-        const next = upsertBattlePlan(workingCampaign, mode.armyId, {
-          targetProvinceId: provinceId,
-        });
-        soundEngine.playTurnAdvance();
-        setCampaign(next);
-        emitPulse(city.lon, city.lat, '#f43f5e');
-        showToast(`${city.name} taarruz hedefi olarak savaş planına eklendi!`);
+  const handleTransferForce = useCallback(
+    (armyId: string, forceId: ForceClassId, deltaBatches: number) => {
+      const store = militaryStoreRef.current;
+      if (!store) return;
+      const res = transferForceBetweenReserveAndArmy(store, armyId, forceId, deltaBatches);
+      showToast(res.message);
+      if (res.ok) {
+        soundEngine.playClick();
+        bumpMilitaryUi();
       }
     },
-    [emitPulse, showToast]
+    [bumpMilitaryUi, showToast]
   );
 
-  const handleBattlePlanAdmin1Click = useCallback(
-    (prov: Admin1ProvinceShape) => {
+  const handleDeployCommanderToCountry = useCallback(
+    (armyId: string, targetCountryId: string) => {
       const current = campaignRef.current;
-      if (!current || !battlePlanDrawModeRef.current) return;
-      const materialized = materializeAdmin1Province(current, {
-        id: prov.id,
-        name: prov.name,
-        countryIso3: prov.countryIso3,
-        countryIso2: prov.countryIso2,
-        countryName: prov.countryName,
-        lon: prov.lon,
-        lat: prov.lat,
-        area: prov.area,
-        baseColor: resolveAdmin1BaseColor(prov.countryIso3),
+      const store = militaryStoreRef.current;
+      if (!current || !store) return;
+
+      const res = deployCommanderToBorder(store, current, armyId, targetCountryId);
+      showToast(res.message);
+      setBorderDeployArmyId(null);
+      if (!res.ok) return;
+
+      soundEngine.playTurnAdvance();
+      setSelectedCommanderArmyId(armyId);
+      const firstCity = res.assignedProvinceIds[0]
+        ? current.cities[res.assignedProvinceIds[0]]
+        : null;
+      if (firstCity) {
+        emitPulse(firstCity.lon, firstCity.lat, '#38bdf8');
+      }
+      bumpMilitaryUi();
+    },
+    [bumpMilitaryUi, emitPulse, showToast]
+  );
+
+  const handleRecallArmy = useCallback(
+    (armyId: string) => {
+      const store = militaryStoreRef.current;
+      if (!store) return;
+      const res = recallCommanderToReserve(store, armyId);
+      showToast(res.message);
+      if (res.ok) {
+        soundEngine.playClick();
+        setBorderDeployArmyId(null);
+        bumpMilitaryUi();
+      }
+    },
+    [bumpMilitaryUi, showToast]
+  );
+
+  const handleLaunchRemoteStrike = useCallback(
+    (provinceId: string, strikeType: RemoteStrikeType) => {
+      const current = campaignRef.current;
+      const store = militaryStoreRef.current;
+      if (!current || !store) return;
+
+      const res = executeRemoteStrike(store, current, provinceId, strikeType);
+      showToast(res.message);
+      if (!res.ok) return;
+
+      soundEngine.playCovertOp();
+      const targetCity = current.cities[provinceId];
+      if (targetCity) {
+        emitPulse(
+          targetCity.lon,
+          targetCity.lat,
+          strikeType === 'ballistic_missile' ? '#f97316' : '#38bdf8'
+        );
+      }
+      setCampaign((prev) => {
+        if (!prev) return prev;
+        const p = prev.countries[prev.playerCountryId];
+        if (!p) return prev;
+        return {
+          ...prev,
+          countries: {
+            ...prev.countries,
+            [prev.playerCountryId]: {
+              ...p,
+              treasury: p.treasury - res.goldSpent,
+            },
+          },
+        };
       });
-      applyBattlePlanProvincePick(materialized.next, materialized.cityId);
+      bumpMilitaryUi();
     },
-    [applyBattlePlanProvincePick]
+    [bumpMilitaryUi, emitPulse, showToast]
   );
 
-  const handleBattlePlanProvinceClick = useCallback(
-    (provinceId: string) => {
+  const handleLaunchGroundAttack = useCallback(
+    (provinceId: string, explicitArmyId?: string) => {
       const current = campaignRef.current;
-      if (!current || !battlePlanDrawModeRef.current) return;
-      applyBattlePlanProvincePick(current, provinceId);
+      const store = militaryStoreRef.current;
+      if (!current || !store) return;
+      const targetCity = current.cities[provinceId];
+      if (!targetCity) return;
+
+      // Pick explicit army -> selected commander -> army watching this enemy border -> strongest player army
+      let chosenArmy =
+        (explicitArmyId ? store.armies.find((a) => a.id === explicitArmyId) : null) ??
+        (selectedCommanderArmyId
+          ? store.armies.find((a) => a.id === selectedCommanderArmyId)
+          : null) ??
+        store.armies.find((a) => a.targetCountryId === targetCity.countryId) ??
+        null;
+
+      if (!chosenArmy && store.armies.length > 0) {
+        chosenArmy = [...store.armies].sort(
+          (a, b) =>
+            computeInventoryCombatPower(b.forces, store.techLevels) -
+            computeInventoryCombatPower(a.forces, store.techLevels)
+        )[0];
+      }
+
+      if (!chosenArmy) {
+        showToast('Taarruz için önce alt şeritten bir ordu komutanı kurun.');
+        return;
+      }
+
+      const res = resolveInstantCombat(store, current, chosenArmy.id, provinceId);
+      showToast(res.message);
+      if (!res.ok) return;
+
+      setSelectedCommanderArmyId(chosenArmy.id);
+
+      if (res.capturedProvinceId) {
+        soundEngine.playTurnAdvance();
+        emitPulse(targetCity.lon, targetCity.lat, '#34d399');
+        const capId = res.capturedProvinceId;
+        setCampaign((prev) => {
+          if (!prev) return prev;
+          const prevCity = prev.cities[capId];
+          const p = prev.countries[prev.playerCountryId];
+          if (!prevCity || !p) return prev;
+          return {
+            ...prev,
+            operationsCount: prev.operationsCount + 1,
+            cities: {
+              ...prev.cities,
+              [capId]: {
+                ...prevCity,
+                countryId: prev.playerCountryId,
+                revoltRisk: Math.min(45, prevCity.revoltRisk + 12),
+              },
+            },
+            countries: {
+              ...prev.countries,
+              [prev.playerCountryId]: {
+                ...p,
+                prestige: p.prestige + 2,
+              },
+            },
+          };
+        });
+      } else {
+        soundEngine.playCrisisAlert();
+        emitPulse(targetCity.lon, targetCity.lat, '#f43f5e');
+      }
+
+      bumpMilitaryUi();
     },
-    [applyBattlePlanProvincePick]
+    [bumpMilitaryUi, emitPulse, selectedCommanderArmyId, showToast]
   );
 
-  const handleExecuteBattlePlan = (planId: string) => {
-    if (!campaign) return;
-    const res = executeBattlePlan(campaign, planId);
-    showToast(res.message);
-    if (res.ok) {
-      soundEngine.playCrisisAlert();
-      setCampaign(res.next);
-      setBattlePlanDrawMode(null);
-    }
-  };
+  const handleLaunchFrontlineOffensive = useCallback(
+    (armyId: string) => {
+      const current = campaignRef.current;
+      const store = militaryStoreRef.current;
+      if (!current || !store) return;
+      const army = store.armies.find((a) => a.id === armyId);
+      if (!army || !army.targetCountryId) {
+        showToast('Taarruz için komutanı önce bir komşu ülke sınırına konuşlandırın.');
+        return;
+      }
+      const targetCity = pickFrontlineEnemyTargetProvince(current, army, army.targetCountryId);
+      if (!targetCity) {
+        showToast('Bu ülkede fethedilecek başka düşman şehri kalmadı!');
+        return;
+      }
+      handleLaunchGroundAttack(targetCity.id, armyId);
+    },
+    [handleLaunchGroundAttack, showToast]
+  );
 
-  const handleDeleteBattlePlan = (planId: string) => {
-    if (!campaign) return;
+  const handleLaunchFrontlineStrike = useCallback(
+    (armyId: string, strikeType: RemoteStrikeType) => {
+      const current = campaignRef.current;
+      const store = militaryStoreRef.current;
+      if (!current || !store) return;
+      const army = store.armies.find((a) => a.id === armyId);
+      if (!army || !army.targetCountryId) {
+        showToast('Hava/Füze saldırısı için komutanı önce bir hedef sınırına konuşlandırın.');
+        return;
+      }
+      const targetCity = pickFrontlineEnemyTargetProvince(current, army, army.targetCountryId);
+      if (!targetCity) {
+        showToast('Hedef ülkede uygun şehir bulunamadı.');
+        return;
+      }
+      handleLaunchRemoteStrike(targetCity.id, strikeType);
+    },
+    [handleLaunchRemoteStrike, showToast]
+  );
+
+  const handleOpenDiplomacyForCountry = useCallback((countryId: string) => {
+    const current = campaignRef.current;
+    if (!current) return;
     soundEngine.playClick();
-    setCampaign(deleteBattlePlan(campaign, planId));
-    showToast('Savaş planı iptal edildi.');
-  };
+    setActiveMinistry(null);
+    setIsPoliticalOpen(false);
+    setBorderDeployArmyId(null);
+    setSelectedTarget({ type: 'country', id: countryId });
+    const target = current.countries[countryId];
+    if (target) {
+      mapRef.current?.focusLonLat(target.labelPoint[0], target.labelPoint[1], 3.2);
+    }
+  }, []);
+
+  const handleDismissCombatReport = useCallback(() => {
+    if (militaryStoreRef.current) {
+      militaryStoreRef.current.lastCombatReport = null;
+      bumpMilitaryUi();
+    }
+  }, [bumpMilitaryUi]);
 
   // ==================== INTELLIGENCE & SHADOW OPERATIONS HANDLERS ====================
 
@@ -1110,7 +1157,13 @@ export default function App() {
   const handleSaveSlot = (slotId: number) => {
     if (!campaign) return;
     soundEngine.playClick();
-    saveCampaignToSlot(slotId, campaign);
+    const withMilitary: CampaignState = {
+      ...campaign,
+      militarySnapshot: militaryStoreRef.current
+        ? { ...militaryStoreRef.current, activeStrikes: [] }
+        : undefined,
+    };
+    saveCampaignToSlot(slotId, withMilitary);
     setSaveSlots(listSaveSlots());
   };
 
@@ -1118,15 +1171,12 @@ export default function App() {
     const record = loadCampaignFromSlot(slotId);
     if (!record) return;
     soundEngine.playClick();
-    const savedCountry = record.campaign.countries[record.campaign.playerCountryId];
     const hydrated: CampaignState = {
       ...record.campaign,
-      commanders:
-        record.campaign.commanders ??
-        (savedCountry ? createInitialCommanders(savedCountry) : []),
-      divisionTemplates:
-        record.campaign.divisionTemplates ?? createInitialDivisionTemplates(),
-      battlePlans: record.campaign.battlePlans ?? [],
+      armies: [],
+      commanders: [],
+      divisionTemplates: [],
+      battlePlans: [],
       intelligence:
         record.campaign.intelligence ??
         createInitialIntelligenceState(
@@ -1136,11 +1186,13 @@ export default function App() {
       outcome: 'ongoing',
       outcomeReason: null,
     };
+    militaryStoreRef.current = createInitialMilitaryStore(hydrated);
     setCampaign(hydrated);
     setSelectedTarget(null);
-    setSelectedArmyId(null);
+    setSelectedCommanderArmyId(null);
+    setBorderDeployArmyId(null);
+    setMilitaryUiTick((v) => v + 1);
     setActiveMinistry(null);
-    setBattlePlanDrawMode(null);
     setIsPoliticalOpen(false);
     setIsRunning(false);
     setActiveOverlay(null);
@@ -1185,36 +1237,21 @@ export default function App() {
     () => (campaign ? Object.values(campaign.cities) : []),
     [campaign?.cities]
   );
-  const revealedEnemyArmyIds = useMemo(() => {
-    const nextSet = new Set<string>();
-    const current = campaignRef.current;
-    if (current) {
-      for (const army of current.armies) {
-        if (army.countryId !== current.playerCountryId && isEnemyArmyRevealedByRadar(current, army)) {
-          nextSet.add(army.id);
-        }
-      }
-    }
-    const prevSet = prevRevealedSetRef.current;
-    if (prevSet.size === nextSet.size) {
-      let identical = true;
-      for (const id of nextSet) {
-        if (!prevSet.has(id)) {
-          identical = false;
-          break;
-        }
-      }
-      if (identical) return prevSet;
-    }
-    prevRevealedSetRef.current = nextSet;
-    return nextSet;
-  }, [
-    campaign?.armies,
-    campaign?.cities,
-    campaign?.relations,
-    campaign?.intelligence?.networks,
-    campaign?.playerCountryId,
-  ]);
+
+  // Shallow snapshot ONLY updated when user interacts with military UI (zero churn on sim ticks!)
+  const militaryStoreSnapshot = useMemo(
+    () => (militaryStoreRef.current ? { ...militaryStoreRef.current } : null),
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+    [militaryUiTick, campaign?.playerCountryId]
+  );
+
+  const neighborCountries = useMemo(
+    () =>
+      campaign
+        ? getNearestNeighborCountries(campaign.countries, campaign.cities, campaign.playerCountryId, 7)
+        : [],
+    [campaign?.countries, campaign?.playerCountryId]
+  );
 
   const handleCycleLayer = useCallback(() => {
     soundEngine.playClick();
@@ -1235,7 +1272,9 @@ export default function App() {
     setIsRunning(false);
     setScreen('paused');
   }, []);
-  const handleCancelArmyOrder = useCallback(() => setSelectedArmyId(null), []);
+  const noopRecruit = useCallback(() => {}, []);
+  const noopUpgradeTech = useCallback(() => {}, []);
+  const noopFocusArmy = useCallback(() => {}, []);
 
   if (exitedSession) {
     return (
@@ -1261,10 +1300,6 @@ export default function App() {
   }
 
   const playerCountry = campaign ? campaign.countries[campaign.playerCountryId] : null;
-  const selectedArmy =
-    campaign && selectedArmyId
-      ? campaign.armies.find((a) => a.id === selectedArmyId) ?? null
-      : null;
 
   const selectedProvince =
     campaign && selectedTarget?.type === 'city'
@@ -1278,10 +1313,19 @@ export default function App() {
       ? campaign.countries[selectedProvince.countryId] ?? null
       : null;
 
-  const stationedArmiesInProvince =
-    campaign && selectedProvince
-      ? campaign.armies.filter((a) => a.provinceId === selectedProvince.id)
+  const provinceBorderGarrisons =
+    militaryStoreSnapshot && selectedProvince && selectedProvince.countryId === campaign?.playerCountryId
+      ? getProvinceBorderGarrison(militaryStoreSnapshot, selectedProvince.id)
       : [];
+
+  const commanderLeftClearance: 'none' | 'card' | 'wide' =
+    isPoliticalOpen || activeMinistry
+      ? 'wide'
+      : selectedProvince && selectedProvinceOwner
+        ? selectedProvinceOwner.id !== campaign?.playerCountryId
+          ? 'wide'
+          : 'card'
+        : 'none';
 
   return (
     <div className="relative h-full w-full overflow-hidden bg-[#080a0e]">
@@ -1324,98 +1368,19 @@ export default function App() {
             ref={mapRef}
             countries={countriesList}
             cities={citiesList}
-            armies={campaign.armies}
-            battlePlans={campaign.battlePlans ?? EMPTY_BATTLE_PLANS}
-            battlePlanDrawMode={battlePlanDrawMode}
-            revealedEnemyArmyIds={revealedEnemyArmyIds}
+            militaryStoreRef={militaryStoreRef}
             relations={campaign.relations}
             playerCountryId={campaign.playerCountryId}
             selectedTarget={selectedTarget}
-            selectedArmyId={selectedArmyId}
+            selectedCommanderArmyId={selectedCommanderArmyId}
+            borderDeployArmyId={borderDeployArmyId}
             layerMode={layerMode}
             pulses={pulses}
             onSelectTarget={handleSelectTarget}
             onSelectAdmin1Province={handleSelectAdmin1Province}
-            onBattlePlanAdmin1Click={handleBattlePlanAdmin1Click}
-            onBattlePlanProvinceClick={handleBattlePlanProvinceClick}
-            onSelectArmy={handleSelectArmy}
-            onOrderArmyMove={handleOrderArmyMove}
+            onSelectCommanderArmy={handleSelectCommanderArmy}
+            onDeployCommanderToCountry={handleDeployCommanderToCountry}
           />
-
-          {/* ACTIVE HOI4 BATTLE PLAN DRAWING TOOLBAR BANNER */}
-          {battlePlanDrawMode && (
-            <div
-              data-testid="battle-plan-draw-banner"
-              className="pointer-events-auto hoi-panel fixed left-1/2 top-[76px] z-40 flex -translate-x-1/2 flex-wrap items-center gap-2 rounded-[7px] border-[#38BDF8]/75 px-3 py-2 text-xs text-slate-100 shadow-2xl"
-            >
-              <div className="flex items-center gap-1.5 font-bold text-[#38BDF8]">
-                <Crosshair className="h-4 w-4" />
-                <span>
-                  {campaign.armies.find((a) => a.id === battlePlanDrawMode.armyId)?.name ?? 'Ordu'} ·
-                  Savaş Planı Çizimi
-                </span>
-              </div>
-
-              <div className="flex items-center gap-1">
-                <button
-                  type="button"
-                  data-testid="draw-step-frontline"
-                  onClick={() =>
-                    setBattlePlanDrawMode((prev) => (prev ? { ...prev, step: 'frontline' } : null))
-                  }
-                  className={`rounded-[4px] border px-2 py-1 text-[11px] font-bold cursor-pointer ${
-                    battlePlanDrawMode.step === 'frontline'
-                      ? 'border-[#38BDF8] bg-sky-900 text-white'
-                      : 'border-slate-600 bg-slate-900 text-slate-300'
-                  }`}
-                >
-                  1. Cephe Hattı (Dost İl)
-                </button>
-                <button
-                  type="button"
-                  data-testid="draw-step-target"
-                  onClick={() =>
-                    setBattlePlanDrawMode((prev) => (prev ? { ...prev, step: 'target' } : null))
-                  }
-                  className={`rounded-[4px] border px-2 py-1 text-[11px] font-bold cursor-pointer ${
-                    battlePlanDrawMode.step === 'target'
-                      ? 'border-rose-400 bg-rose-900 text-white'
-                      : 'border-slate-600 bg-slate-900 text-slate-300'
-                  }`}
-                >
-                  <Swords className="mr-1 inline h-3 w-3" />
-                  2. Taarruz Oku (Hedef)
-                </button>
-              </div>
-
-              {(() => {
-                const activePlan = (campaign.battlePlans ?? []).find(
-                  (p) => p.armyId === battlePlanDrawMode.armyId
-                );
-                return activePlan && activePlan.targetProvinceIds.length > 0 ? (
-                  <button
-                    type="button"
-                    data-testid="draw-exec-plan"
-                    onClick={() => handleExecuteBattlePlan(activePlan.id)}
-                    className="flex items-center gap-1 rounded-[4px] border border-emerald-400 bg-emerald-800 px-2.5 py-1 text-[11px] font-bold text-white hover:bg-emerald-700 cursor-pointer"
-                  >
-                    <Play className="h-3 w-3 fill-white" />
-                    <span>Planı Başlat (+%{activePlan.planningBonus})</span>
-                  </button>
-                ) : null;
-              })()}
-
-              <button
-                type="button"
-                data-testid="draw-close-btn"
-                onClick={() => setBattlePlanDrawMode(null)}
-                className="flex items-center gap-1 rounded-[4px] border border-slate-500/60 bg-slate-900 px-2 py-1 text-[11px] font-semibold text-slate-200 hover:border-white cursor-pointer"
-              >
-                <X className="h-3.5 w-3.5" />
-                <span>Bitir</span>
-              </button>
-            </div>
-          )}
 
           <GameHUD
             campaign={campaign}
@@ -1426,7 +1391,7 @@ export default function App() {
             pendingEventsCount={campaign.pendingEvents?.length ?? 0}
             isRunning={isRunning}
             simSpeed={simSpeed}
-            selectedArmy={selectedArmy}
+            hasCommanderBarOpen={Boolean(militaryStoreSnapshot)}
             actionFeedback={actionFeedback}
             onTogglePolitical={handleTogglePolitical}
             onOpenNotificationInbox={handleOpenNotificationInbox}
@@ -1437,7 +1402,6 @@ export default function App() {
             onTogglePlay={handleTogglePlay}
             onCycleSpeed={handleCycleSpeed}
             onOpenPause={handleOpenPause}
-            onCancelArmyOrder={handleCancelArmyOrder}
           />
 
           {/* 1ST ICON & TOP-LEFT FLAG: COMPREHENSIVE STATE GOVERNANCE & TBMM LEGISLATION PANEL */}
@@ -1464,32 +1428,19 @@ export default function App() {
             />
           )}
 
-          {/* ORDU ICON: COMPREHENSIVE TSK / GENERAL STAFF HQ (4-TIER HIERARCHY, COMMANDERS, DESIGNER, BATTLE PLANS) */}
-          {activeMinistry === 'military' && (
-            <GeneralStaffPanel
-              campaign={campaign}
-              selectedProvinceId={selectedProvince?.id ?? null}
-              selectedArmyId={selectedArmyId}
-              initialSubTab={hqInitialSubTab}
-              editingUnitId={hqEditingUnitId}
-              onFocusArmy={handleFocusArmy}
-              onSetArmyOrder={handleSetArmyOrder}
-              onAssignCommander={handleAssignCommander}
-              onPromoteCommander={handlePromoteCommander}
-              onUpdateUnitComposition={handleUpdateUnitComposition}
-              onSaveTemplate={handleSaveTemplate}
-              onRecruitFromTemplate={handleRecruitFromTemplate}
-              onSplitUnit={handleSplitUnit}
-              onMergeUnits={handleMergeUnits}
-              onReassignParent={handleReassignParent}
-              onStartDrawBattlePlan={handleStartDrawBattlePlan}
-              onExecuteBattlePlan={handleExecuteBattlePlan}
-              onDeleteBattlePlan={handleDeleteBattlePlan}
-              onUpgradeMilitaryTech={handleUpgradeMilitaryTech}
-              onClose={() => {
+          {/* ORDU ICON: MODERN AGE SAVUNMA SANAYİİ VE GENELKURMAY ÜRETİM PANELİ */}
+          {activeMinistry === 'military' && playerCountry && militaryStoreSnapshot && (
+            <DefenseIndustryPanel
+              player={playerCountry}
+              store={militaryStoreSnapshot}
+              onProduce={handleProduceForce}
+              onUpgradeTech={handleUpgradeForceTech}
+              onSelectCommander={(armyId) => {
+                setSelectedCommanderArmyId(armyId);
                 setActiveMinistry(null);
-                setHqEditingUnitId(null);
+                mapRef.current?.requestRedraw();
               }}
+              onClose={() => setActiveMinistry(null)}
             />
           )}
 
@@ -1531,15 +1482,15 @@ export default function App() {
                 onRepayDebt={handleRepayDebt}
                 onToggleLaw={handleToggleLaw}
                 onDiplomaticAction={handleDiplomaticAction}
-                onRecruitUnit={handleRecruitUnit}
-                onUpgradeMilitaryTech={handleUpgradeMilitaryTech}
-                onFocusArmy={handleFocusArmy}
+                onRecruitUnit={noopRecruit}
+                onUpgradeMilitaryTech={noopUpgradeTech}
+                onFocusArmy={noopFocusArmy}
                 onExecuteCovertOp={handleExecuteCovertOp}
                 onClose={() => setActiveMinistry(null)}
               />
             )}
 
-          {/* FOREIGN COUNTRY CLICK: HOI4-STYLE DIPLOMACY & INTELLIGENCE INTERACTION PANEL */}
+          {/* FOREIGN COUNTRY CLICK: HOI4-STYLE DIPLOMACY, WAR ASSAULT & INTELLIGENCE INTERACTION PANEL */}
           {selectedProvinceOwner &&
             playerCountry &&
             selectedProvinceOwner.id !== campaign.playerCountryId &&
@@ -1556,10 +1507,20 @@ export default function App() {
                   }
                 }
                 playerCountry={playerCountry}
-                foreignArmies={campaign.armies.filter(
-                  (a) => a.countryId === selectedProvinceOwner.id
-                )}
-                selectedArmy={selectedArmy}
+                foreignSoldiersEstimate={
+                  militaryStoreSnapshot
+                    ? getCountryTotalMilitarySummary(
+                        militaryStoreSnapshot,
+                        selectedProvinceOwner.id,
+                        selectedProvinceOwner.militaryPower
+                      ).totalSoldiers
+                    : undefined
+                }
+                cityDebuff={
+                  selectedProvince && militaryStoreSnapshot
+                    ? militaryStoreSnapshot.cityDebuffs[selectedProvince.id]
+                    : undefined
+                }
                 covertOperations={bundle.config.covertOperations}
                 onDiplomaticAction={handleDiplomaticAction}
                 onExecuteCovertOp={handleExecuteCovertOp}
@@ -1569,13 +1530,8 @@ export default function App() {
                   setActiveMinistry('shadow');
                   setSelectedTarget(null);
                 }}
-                onOrderMarchHere={
-                  selectedArmyId &&
-                  selectedProvince &&
-                  selectedArmy?.provinceId !== selectedProvince.id
-                    ? () => handleOrderArmyMove(selectedArmyId, selectedProvince.id)
-                    : undefined
-                }
+                onLaunchGroundAttack={handleLaunchGroundAttack}
+                onLaunchRemoteStrike={handleLaunchRemoteStrike}
                 onClose={() => setSelectedTarget(null)}
               />
             )}
@@ -1592,67 +1548,47 @@ export default function App() {
                 isPlayerOwned
                 playerTreasury={playerCountry?.treasury ?? 0}
                 buildingsCatalog={bundle.config.buildings}
-                stationedArmies={stationedArmiesInProvince}
-                selectedArmyId={selectedArmyId}
+                borderGarrisons={provinceBorderGarrisons}
+                selectedCommanderArmyId={selectedCommanderArmyId}
                 onConstructBuilding={handleConstructBuilding}
-                onSelectArmy={(id) => handleSelectArmy(selectedArmyId === id ? null : id)}
-                onOrderMarchHere={
-                  selectedArmyId && selectedArmy?.provinceId !== selectedProvince.id
-                    ? () => handleOrderArmyMove(selectedArmyId, selectedProvince.id)
-                    : undefined
+                onSelectCommanderArmy={(id) =>
+                  handleSelectCommanderArmy(selectedCommanderArmyId === id ? null : id)
                 }
                 onOpenShadowOp={() => handleSelectMinistry('shadow')}
                 onClose={() => setSelectedTarget(null)}
               />
             )}
 
-          {/* FRIENDLY ARMY SELECTED: BOTTOM-RIGHT TACTICAL ARMY COMMAND PANEL */}
-          {selectedArmy &&
-            selectedArmy.countryId === campaign.playerCountryId &&
-            !activeMinistry &&
-            !isPoliticalOpen && (
-              <ArmyCommandPanel
-                army={selectedArmy}
-                provinceName={
-                  campaign.cities[selectedArmy.provinceId]?.name ?? selectedArmy.provinceId
-                }
-                targetProvinceName={
-                  selectedArmy.targetProvinceId
-                    ? campaign.cities[selectedArmy.targetProvinceId]?.name ??
-                      selectedArmy.targetProvinceId
-                    : null
-                }
-                commander={
-                  selectedArmy.commanderId
-                    ? (campaign.commanders ?? []).find((c) => c.id === selectedArmy.commanderId) ??
-                      null
-                    : null
-                }
-                battlePlan={
-                  (campaign.battlePlans ?? []).find(
-                    (p) => p.armyId === selectedArmy.id || p.armyId === selectedArmy.parentId
-                  ) ?? null
-                }
-                isDrawingPlan={battlePlanDrawMode?.armyId === selectedArmy.id}
-                onSetOrder={handleSetArmyOrder}
-                onStartDrawBattlePlan={handleStartDrawBattlePlan}
-                onExecuteBattlePlan={handleExecuteBattlePlan}
-                onOpenDesignerForUnit={(unitId) => {
-                  setHqInitialSubTab('designer');
-                  setHqEditingUnitId(unitId);
-                  setActiveMinistry('military');
-                  setBattlePlanDrawMode(null);
-                }}
-                onOpenCommandersTab={() => {
-                  setHqInitialSubTab('commanders');
-                  setHqEditingUnitId(null);
-                  setActiveMinistry('military');
-                  setBattlePlanDrawMode(null);
-                }}
-                onSplitUnit={handleSplitUnit}
-                onClose={() => setSelectedArmyId(null)}
-              />
-            )}
+          {/* HOI4 BOTTOM COMMANDER PORTRAIT BAR & FLOATING TACTICAL ORDER BAR */}
+          {screen === 'playing' && militaryStoreSnapshot && (
+            <CommanderBottomBar
+              store={militaryStoreSnapshot}
+              countries={campaign.countries}
+              relations={campaign.relations}
+              neighborCountries={neighborCountries}
+              selectedArmyId={selectedCommanderArmyId}
+              borderDeployArmyId={borderDeployArmyId}
+              leftClearance={commanderLeftClearance}
+              onSelectArmy={handleSelectCommanderArmy}
+              onRecruitNewArmy={handleRecruitNewArmy}
+              onTransferForce={handleTransferForce}
+              onStartBorderDeployMode={(armyId) => {
+                soundEngine.playClick();
+                setBorderDeployArmyId(armyId);
+                setActiveMinistry(null);
+                setIsPoliticalOpen(false);
+                showToast('Haritada sınır konuşlanması için komşu bir ülkeye tıklayın veya alt şeritten seçin.');
+              }}
+              onCancelBorderDeployMode={() => setBorderDeployArmyId(null)}
+              onQuickDeployToNeighbor={handleDeployCommanderToCountry}
+              onRecallArmy={handleRecallArmy}
+              onLaunchFrontlineOffensive={handleLaunchFrontlineOffensive}
+              onLaunchFrontlineStrike={handleLaunchFrontlineStrike}
+              onOpenDiplomacyForCountry={handleOpenDiplomacyForCountry}
+              onOpenDefensePanel={() => handleSelectMinistry('military')}
+              onDismissCombatReport={handleDismissCombatReport}
+            />
+          )}
 
           {/* Manual On-Demand Crisis Event Card Modal (Opened only from Top-Bar Inbox Badge) */}
           {screen === 'playing' && campaign.activeEvent && (

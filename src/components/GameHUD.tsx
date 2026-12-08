@@ -23,7 +23,6 @@ import {
 import { calculateMonthlyProjection, formatTurnDate } from '../game/simulation';
 import { CountryFlag } from './CountryFlag';
 import type {
-  ArmyUnit,
   CampaignState,
   GameBalanceConfig,
   MapLayerMode,
@@ -39,7 +38,7 @@ interface GameHUDProps {
   pendingEventsCount: number;
   isRunning: boolean;
   simSpeed: 1 | 2 | 3;
-  selectedArmy: ArmyUnit | null;
+  hasCommanderBarOpen?: boolean;
   actionFeedback: string | null;
   onTogglePolitical: () => void;
   onOpenNotificationInbox: () => void;
@@ -50,7 +49,6 @@ interface GameHUDProps {
   onTogglePlay: () => void;
   onCycleSpeed: () => void;
   onOpenPause: () => void;
-  onCancelArmyOrder: () => void;
 }
 
 const LAYER_LABELS: Record<MapLayerMode, string> = {
@@ -90,7 +88,7 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   pendingEventsCount,
   isRunning,
   simSpeed,
-  selectedArmy,
+  hasCommanderBarOpen,
   actionFeedback,
   onTogglePolitical,
   onOpenNotificationInbox,
@@ -101,7 +99,6 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   onTogglePlay,
   onCycleSpeed,
   onOpenPause,
-  onCancelArmyOrder,
 }) => {
   const player = campaign.countries[campaign.playerCountryId];
   if (!player) return null;
@@ -506,11 +503,12 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         })}
       </aside>
 
-      {/* TOAST FEEDBACK (Compact & non-intrusive, floats cleanly above ArmyCommandPanel when active) */}
+      {/* TOAST FEEDBACK (Compact & non-intrusive, floats cleanly above Bottom Commander Bar) */}
       {actionFeedback && (
         <div
+          data-testid="hud-toast"
           className={`pointer-events-none hoi-panel fixed right-3 z-40 max-w-sm rounded-[6px] border-[#38BDF8]/40 px-3.5 py-2 text-xs text-slate-100 ${
-            selectedArmy ? 'bottom-[318px]' : 'bottom-4'
+            hasCommanderBarOpen ? 'bottom-[130px]' : 'bottom-4'
           }`}
         >
           {actionFeedback}

@@ -681,6 +681,103 @@ export interface CampaignState {
   outcome: 'ongoing' | 'victory' | 'defeat';
   outcomeReason: string | null;
   dataVersion: string;
+  /** Optional snapshot persisted only on Save/Load (runtime lives in zero-lag MilitaryStore ref) */
+  militarySnapshot?: MilitaryStoreState;
+}
+
+export type ForceClassId =
+  | 'infantry'
+  | 'armor'
+  | 'artillery'
+  | 'air_uav'
+  | 'air_defense'
+  | 'navy';
+
+export type ForceInventory = Record<ForceClassId, number>;
+
+export type FrontlineOrderType = 'reserve' | 'border_watch' | 'offensive';
+
+export type RemoteStrikeType = 'airstrike' | 'ballistic_missile' | 'naval_blockade';
+
+export interface FrontlineArmy {
+  id: string;
+  countryId: string;
+  armyName: string;
+  commanderName: string;
+  rank: CommanderRank;
+  traitId: CommanderTraitId;
+  traitName: string;
+  traitBonusLabel: string;
+  skill: number; // 1..6
+  xp: number;
+  color: string;
+  forces: ForceInventory;
+  order: FrontlineOrderType;
+  targetCountryId: string | null;
+  assignedProvinceIds: string[];
+  fortification: number; // 0..35 (%)
+  deterrence: number;
+}
+
+export interface CityStrikeDebuff {
+  defensePenalty: number; // 0..65 (%)
+  moralePenalty: number; // 0..40 (%)
+  blockaded: boolean;
+  strikeCount: number;
+  lastStrikeType?: RemoteStrikeType;
+}
+
+export interface MapStrikeEffect {
+  id: string;
+  strikeType: RemoteStrikeType;
+  fromLon: number;
+  fromLat: number;
+  toLon: number;
+  toLat: number;
+  color: string;
+  createdAt: number;
+  durationMs: number;
+}
+
+export interface CombatSimulationReport {
+  id: string;
+  winner: 'attacker' | 'defender';
+  captured: boolean;
+  targetProvinceId: string;
+  targetProvinceName: string;
+  defenderCountryId: string;
+  defenderCountryName: string;
+  attackerArmyId: string;
+  attackerArmyName: string;
+  commanderName: string;
+  attackerScore: number;
+  defenderScore: number;
+  breakdown: {
+    attackerGround: number;
+    attackerAirUav: number;
+    attackerMissile: number;
+    attackerCommanderBonusPct: number;
+    defenderGround: number;
+    defenderAirDefense: number;
+    defenderFortificationPct: number;
+    strikeDebuffPct: number;
+  };
+  attackerLosses: ForceInventory;
+  defenderLosses: ForceInventory;
+  summary: string;
+}
+
+export interface MilitaryStoreState {
+  playerCountryId: string;
+  reservePool: ForceInventory;
+  techLevels: Record<ForceClassId, number>;
+  armies: FrontlineArmy[];
+  aiCountryForces: Record<string, ForceInventory>;
+  aiTechLevels: Record<string, number>;
+  cityDebuffs: Record<string, CityStrikeDebuff>;
+  activeStrikes: MapStrikeEffect[];
+  lastCombatReport: CombatSimulationReport | null;
+  version: number;
 }
 
 export interface SaveSlotMeta {
