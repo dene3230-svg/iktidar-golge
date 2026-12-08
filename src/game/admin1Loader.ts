@@ -22,6 +22,8 @@ export interface CompactAdmin1Dataset {
 export interface Admin1ProvinceShape {
   id: string;
   name: string;
+  /** Precomputed `${countryIso3}|${normalizedName}` key for zero-allocation frame lookups */
+  normKey: string;
   countryIso3: string;
   countryIso2: string;
   countryName: string;
@@ -34,6 +36,34 @@ export interface Admin1ProvinceShape {
   shadeOffset: number;
   rings: [number, number][][];
   path2d: Path2D | null;
+}
+
+export interface Admin1SpatialIndex {
+  cols: number;
+  rows: number;
+  cellW: number;
+  cellH: number;
+  provinces: Admin1ProvinceShape[];
+  /** Grid cells storing indices into `provinces` (ordered largest -> smallest area) */
+  cells: number[][];
+  /** Reusable dedup stamp table for zero-allocation viewport queries */
+  stamps: Uint32Array;
+  currentStamp: number;
+}
+
+export function normalizeAdmin1NameKey(name: string): string {
+  return name
+    .toLowerCase()
+    .replace(/ı/g, 'i')
+    .replace(/İ/g, 'i')
+    .replace(/ğ/g, 'g')
+    .replace(/ü/g, 'u')
+    .replace(/ş/g, 's')
+    .replace(/ö/g, 'o')
+    .replace(/ç/g, 'c')
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]/g, '');
 }
 
 export const NATURAL_EARTH_ADMIN1_FALLBACK_URL =
@@ -183,9 +213,15 @@ export function getTurkishCountryName(iso3: string, fallbackAdmin: string): stri
   return ISO3_TO_TURKISH_COUNTRY[iso3] ?? fallbackAdmin;
 }
 
-/** Lightens or darkens a hex color by a subtle tonal step (-2..+2) for neighboring Admin-1 contrast */
+const shadeColorCache = new Map<string, string>();
+
+/** Lightens or darkens a hex color by a subtle tonal step (-2..+2) for neighboring Admin-1 contrast (memoized) */
 export function applyProvinceShade(hex: string, shadeOffset: number): string {
   if (!shadeOffset) return hex;
+  const cacheKey = `${hex}|${shadeOffset}`;
+  const cached = shadeColorCache.get(cacheKey);
+  if (cached) return cached;
+
   const clean = hex.replace('#', '');
   const full =
     clean.length === 3
@@ -200,7 +236,9 @@ export function applyProvinceShade(hex: string, shadeOffset: number): string {
   const r = Math.max(12, Math.min(242, ((num >> 16) & 255) + delta));
   const g = Math.max(12, Math.min(242, ((num >> 8) & 255) + delta));
   const b = Math.max(12, Math.min(242, (num & 255) + delta));
-  return `rgb(${r}, ${g}, ${b})`;
+  const out = `rgb(${r}, ${g}, ${b})`;
+  shadeColorCache.set(cacheKey, out);
+  return out;
 }
 
 function computeRingAreaAndCentroid(ring: [number, number][]): {
@@ -303,6 +341,7 @@ export function decodeCompactAdmin1Dataset(dataset: CompactAdmin1Dataset): Admin
     result.push({
       id: entry.i,
       name: entry.n,
+      normKey: `${entry.c}|${normalizeAdmin1NameKey(entry.n)}`,
       countryIso3: entry.c,
       countryIso2: entry.a2,
       countryName: getTurkishCountryName(entry.c, entry.cn),
@@ -397,6 +436,7 @@ function decodeRawGeoJsonAdmin1(fc: {
     out.push({
       id,
       name,
+      normKey: `${iso3}|${normalizeAdmin1NameKey(name)}`,
       countryIso3: iso3,
       countryIso2: iso2,
       countryName: getTurkishCountryName(iso3, admin),
@@ -416,11 +456,112 @@ function decodeRawGeoJsonAdmin1(fc: {
   return out;
 }
 
+/**
+ * Builds a uniform 2D spatial hash grid (36x18 cells) over all Admin-1 provinces so
+ * zoomed-in frames and pointer hit-tests never linearly scan all 4,438 global shapes.
+ */
+export function buildAdmin1SpatialIndex(
+  provinces: Admin1ProvinceShape[],
+  cols = 36,
+  rows = 18
+): Admin1SpatialIndex {
+  const cellW = WORLD_WIDTH / cols;
+  const cellH = WORLD_HEIGHT / rows;
+  const cells: number[][] = Array.from({ length: cols * rows }, () => []);
+
+  for (let i = 0; i < provinces.length; i++) {
+    const b = provinces[i].bbox;
+    const c0 = Math.max(0, Math.min(cols - 1, Math.floor(b.minX / cellW)));
+    const c1 = Math.max(0, Math.min(cols - 1, Math.floor(b.maxX / cellW)));
+    const r0 = Math.max(0, Math.min(rows - 1, Math.floor(b.minY / cellH)));
+    const r1 = Math.max(0, Math.min(rows - 1, Math.floor(b.maxY / cellH)));
+
+    for (let r = r0; r <= r1; r++) {
+      const rowOff = r * cols;
+      for (let c = c0; c <= c1; c++) {
+        cells[rowOff + c].push(i);
+      }
+    }
+  }
+
+  return {
+    cols,
+    rows,
+    cellW,
+    cellH,
+    provinces,
+    cells,
+    stamps: new Uint32Array(provinces.length),
+    currentStamp: 0,
+  };
+}
+
+/**
+ * Viewport Frustum Culling query: fills `out` with ONLY the deduplicated Admin-1 provinces
+ * intersecting `[minX..maxX, minY..maxY]`, completely skipping off-screen continents.
+ */
+export function queryAdmin1InViewport(
+  index: Admin1SpatialIndex,
+  minX: number,
+  minY: number,
+  maxX: number,
+  maxY: number,
+  out: Admin1ProvinceShape[] = []
+): Admin1ProvinceShape[] {
+  out.length = 0;
+  if (index.provinces.length === 0) return out;
+
+  const c0 = Math.max(0, Math.min(index.cols - 1, Math.floor(minX / index.cellW)));
+  const c1 = Math.max(0, Math.min(index.cols - 1, Math.floor(maxX / index.cellW)));
+  const r0 = Math.max(0, Math.min(index.rows - 1, Math.floor(minY / index.cellH)));
+  const r1 = Math.max(0, Math.min(index.rows - 1, Math.floor(maxY / index.cellH)));
+
+  index.currentStamp += 1;
+  if (index.currentStamp >= 0xfffffff0) {
+    index.stamps.fill(0);
+    index.currentStamp = 1;
+  }
+  const stamp = index.currentStamp;
+  const { stamps, provinces, cells, cols } = index;
+
+  for (let r = r0; r <= r1; r++) {
+    const rowOff = r * cols;
+    for (let c = c0; c <= c1; c++) {
+      const bucket = cells[rowOff + c];
+      for (let k = 0; k < bucket.length; k++) {
+        const idx = bucket[k];
+        if (stamps[idx] === stamp) continue;
+        stamps[idx] = stamp;
+        const p = provinces[idx];
+        if (
+          p.bbox.maxX < minX ||
+          p.bbox.minX > maxX ||
+          p.bbox.maxY < minY ||
+          p.bbox.minY > maxY
+        ) {
+          continue;
+        }
+        out.push(p);
+      }
+    }
+  }
+
+  return out;
+}
+
 let cachedPromise: Promise<Admin1ProvinceShape[]> | null = null;
 let cachedAdmin1List: Admin1ProvinceShape[] | null = null;
+let cachedSpatialIndex: Admin1SpatialIndex | null = null;
 
 export function getCachedAdmin1Provinces(): Admin1ProvinceShape[] | null {
   return cachedAdmin1List;
+}
+
+export function getCachedAdmin1SpatialIndex(): Admin1SpatialIndex | null {
+  if (!cachedSpatialIndex && cachedAdmin1List) {
+    cachedSpatialIndex = buildAdmin1SpatialIndex(cachedAdmin1List);
+  }
+  return cachedSpatialIndex;
 }
 
 /**
@@ -440,6 +581,7 @@ export function loadGlobalAdmin1Provinces(): Promise<Admin1ProvinceShape[]> {
         const json = (await localRes.json()) as CompactAdmin1Dataset;
         const decoded = decodeCompactAdmin1Dataset(json);
         cachedAdmin1List = decoded;
+        cachedSpatialIndex = buildAdmin1SpatialIndex(decoded);
         return decoded;
       }
     } catch {
@@ -457,6 +599,7 @@ export function loadGlobalAdmin1Provinces(): Promise<Admin1ProvinceShape[]> {
         };
         const decoded = decodeRawGeoJsonAdmin1(fc);
         cachedAdmin1List = decoded;
+        cachedSpatialIndex = buildAdmin1SpatialIndex(decoded);
         return decoded;
       }
     } catch {
@@ -464,19 +607,36 @@ export function loadGlobalAdmin1Provinces(): Promise<Admin1ProvinceShape[]> {
     }
 
     cachedAdmin1List = [];
+    cachedSpatialIndex = buildAdmin1SpatialIndex([]);
     return [];
   })();
 
   return cachedPromise;
 }
 
-/** Ultra-fast bbox-pruned hit-test across all ~4,438 global Admin-1 provinces */
+/** O(1)-cell spatial-indexed hit-test across all ~4,438 global Admin-1 provinces */
 export function pickAdmin1Province(
   wx: number,
   wy: number,
-  provinces: Admin1ProvinceShape[]
+  provinces: Admin1ProvinceShape[],
+  spatialIndex?: Admin1SpatialIndex | null
 ): Admin1ProvinceShape | null {
-  // Check smallest provinces first so enclaves (e.g. DC, Vatican, city-states, Yalova) win over enclosing regions
+  const index = spatialIndex ?? cachedSpatialIndex;
+  if (index && index.provinces === provinces && provinces.length > 0) {
+    const c = Math.max(0, Math.min(index.cols - 1, Math.floor(wx / index.cellW)));
+    const r = Math.max(0, Math.min(index.rows - 1, Math.floor(wy / index.cellH)));
+    const bucket = index.cells[r * index.cols + c];
+    // Iterate smallest provinces first so enclaves (DC, Yalova, city-states) win over enclosing regions
+    for (let i = bucket.length - 1; i >= 0; i--) {
+      const p = provinces[bucket[i]];
+      if (wx < p.bbox.minX || wx > p.bbox.maxX || wy < p.bbox.minY || wy > p.bbox.maxY) continue;
+      for (const ring of p.rings) {
+        if (isPointInPolygon(wx, wy, ring)) return p;
+      }
+    }
+    return null;
+  }
+
   for (let i = provinces.length - 1; i >= 0; i--) {
     const p = provinces[i];
     if (wx < p.bbox.minX || wx > p.bbox.maxX || wy < p.bbox.minY || wy > p.bbox.maxY) continue;

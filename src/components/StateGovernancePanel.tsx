@@ -13,7 +13,6 @@ import {
   Gavel,
   Handshake,
   Landmark,
-  Scale,
   ScrollText,
   Shield,
   Sparkles,
@@ -36,8 +35,14 @@ import {
   RESEARCH_PRODUCTION_SLOTS,
   simulateParliamentVote,
 } from '../game/simulation';
+import {
+  getParliamentEmblem,
+  getPartyEmblem,
+  getStateCoatOfArms,
+} from '../game/emblemRegistry';
 import { CountryFlag } from './CountryFlag';
 import { LeaderPortrait } from './LeaderPortrait';
+import { OfficialEmblem } from './OfficialEmblem';
 import type {
   CabinetState,
   CampaignState,
@@ -233,7 +238,7 @@ function formatLawEffectTags(law: GovernanceLawDef): { label: string; positive: 
   return tags.slice(0, 4);
 }
 
-export const StateGovernancePanel: React.FC<StateGovernancePanelProps> = ({
+export const StateGovernancePanel: React.FC<StateGovernancePanelProps> = React.memo(({
   campaign,
   onSelectFocus,
   onUpdatePolicy,
@@ -270,6 +275,9 @@ export const StateGovernancePanel: React.FC<StateGovernancePanelProps> = ({
 
   if (!player) return null;
 
+  const stateCoatOfArms = getStateCoatOfArms(player);
+  const parliamentEmblem = getParliamentEmblem(player);
+  const rulingPartyEmblem = getPartyEmblem(player.rulingParty, player.color);
   const indices = campaign.nationalIndices ?? getInitialNationalIndices(player);
   const enactedIds = campaign.enactedGovernanceLaws ?? [];
   const totalSeats = parliamentSeats.reduce((acc, s) => acc + s.seats, 0) || 600;
@@ -323,8 +331,8 @@ export const StateGovernancePanel: React.FC<StateGovernancePanelProps> = ({
     >
       {/* HEADER BAR */}
       <div className="warroom-topbar flex items-center justify-between gap-2 px-3.5 py-2">
-        <div className="flex items-center gap-2 min-w-0">
-          <Landmark className="h-4.5 w-4.5 shrink-0 text-[#38BDF8]" />
+        <div className="flex items-center gap-2.5 min-w-0">
+          <OfficialEmblem spec={stateCoatOfArms} size={32} shape="circle" />
           <div className="min-w-0">
             <div className="flex items-center gap-2">
               <h2 className="font-display text-xs font-bold tracking-[0.12em] uppercase text-slate-50 truncate">
@@ -426,6 +434,12 @@ export const StateGovernancePanel: React.FC<StateGovernancePanelProps> = ({
                     <CountryFlag
                       iso2={player.iso2}
                       className="h-4 w-6 rounded-[2px] border border-slate-500/40 shrink-0"
+                    />
+                    <OfficialEmblem
+                      spec={rulingPartyEmblem}
+                      size={22}
+                      shape="circle"
+                      showShortCode={false}
                     />
                     <span className="truncate text-xs font-bold text-white">{player.rulingParty}</span>
                   </div>
@@ -560,8 +574,13 @@ export const StateGovernancePanel: React.FC<StateGovernancePanelProps> = ({
             {/* TBMM / PARLIAMENT SEAT ARITHMETIC */}
             <div className="rounded-[6px] border border-slate-500/25 bg-[#0B111E]/90 overflow-hidden">
               <div className="hoi-section-bar flex items-center justify-between px-3 py-1.5">
-                <span className="flex items-center gap-1.5 text-[11px] font-semibold text-slate-200">
-                  <Scale className="h-3.5 w-3.5 text-[#EAB308]" />
+                <span className="flex items-center gap-2 text-[11px] font-semibold text-slate-200">
+                  <OfficialEmblem
+                    spec={parliamentEmblem}
+                    size={22}
+                    shape="circle"
+                    showShortCode={false}
+                  />
                   {getParliamentTitle(player.id)}
                 </span>
                 <span className="font-mono-num text-[10px] text-slate-300">
@@ -580,9 +599,11 @@ export const StateGovernancePanel: React.FC<StateGovernancePanelProps> = ({
                       className="flex items-center justify-between gap-2 rounded-[4px] bg-slate-900/75 px-2 py-1 text-[10.5px]"
                     >
                       <span className="flex items-center gap-1.5 min-w-0">
-                        <span
-                          className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
-                          style={{ backgroundColor: p.color }}
+                        <OfficialEmblem
+                          spec={getPartyEmblem(p.name, p.color)}
+                          size={20}
+                          shape="circle"
+                          showShortCode={false}
                         />
                         <span className="truncate text-slate-200">{p.name}</span>
                       </span>
@@ -736,7 +757,13 @@ export const StateGovernancePanel: React.FC<StateGovernancePanelProps> = ({
 
             <div className="rounded-[6px] border border-[#38BDF8]/40 bg-[#0B111E]/95 p-3">
               <div className="flex items-center justify-between gap-2">
-                <span className="text-[10px] font-semibold uppercase tracking-wider text-[#38BDF8]">
+                <span className="flex items-center gap-1.5 text-[10px] font-semibold uppercase tracking-wider text-[#38BDF8]">
+                  <OfficialEmblem
+                    spec={parliamentEmblem}
+                    size={20}
+                    shape="circle"
+                    showShortCode={false}
+                  />
                   {getParliamentTitle(player.id)} · Genel Kurul Oylaması
                 </span>
                 <span className="font-mono-num text-[10px] font-bold text-[#EAB308]">
@@ -892,9 +919,11 @@ export const StateGovernancePanel: React.FC<StateGovernancePanelProps> = ({
                     className="flex items-center justify-between gap-2 px-3 py-1.5 text-[11px]"
                   >
                     <span className="flex items-center gap-1.5 min-w-0">
-                      <span
-                        className="h-2.5 w-2.5 shrink-0 rounded-[2px]"
-                        style={{ backgroundColor: row.color }}
+                      <OfficialEmblem
+                        spec={getPartyEmblem(row.partyName, row.color)}
+                        size={20}
+                        shape="circle"
+                        showShortCode={false}
                       />
                       <span className="truncate font-medium text-slate-200">{row.partyName}</span>
                     </span>
@@ -1132,4 +1161,7 @@ export const StateGovernancePanel: React.FC<StateGovernancePanelProps> = ({
       </div>
     </aside>
   );
-};
+});
+
+StateGovernancePanel.displayName = 'StateGovernancePanel';
+

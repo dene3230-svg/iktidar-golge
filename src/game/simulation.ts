@@ -16,25 +16,42 @@ import {
   createInitialDivisionTemplates,
   createInitialOrderOfBattle,
 } from './militaryData';
+import {
+  ASSASSINATION_ROLES,
+  INTEL_DIRECTORATES,
+  PROXY_IDEOLOGY_META,
+  SPY_OPERATIONS_CATALOG,
+  computeOperationOdds,
+  createInitialIntelligenceState,
+  getAgencyProfile,
+  getAssignedAgentsCount,
+  getDirectorateUpgradeCost,
+  getMaxFieldAgents,
+} from './intelligenceData';
 import type {
   ArmyEchelon,
   ArmyOrderType,
   ArmyUnit,
+  AssassinationTargetRole,
   BattlePlan,
   BuildingDef,
   CabinetState,
   CampaignState,
   CommanderRank,
+  CountryData,
   CovertOperationDef,
+  CovertProxyParty,
   CrisisEvent,
   DiplomaticActionType,
   DiplomaticRelation,
+  DiplomaticScandalRecord,
   DiplomaticStatus,
   DivisionTemplate,
   EconomyPolicy,
   EventChoice,
   GameBalanceConfig,
   GovernanceLawDef,
+  IntelDirectorateId,
   LiveDataBundle,
   LobbyDealType,
   MilitaryCommander,
@@ -43,8 +60,12 @@ import type {
   OperationLogEntry,
   ParliamentVotePartyBreakdown,
   ParliamentVoteResult,
+  PartyShare,
   PoliticalPolicies,
+  ProxyPartyIdeology,
   SocialGroupsSupport,
+  SpyOperationType,
+  TargetIntelNetwork,
   TerrainType,
   UnitComposition,
   UnitTypeDef,
@@ -342,6 +363,8 @@ export function createInitialCampaign(
     commanders
   );
 
+  const intelligence = createInitialIntelligenceState(playerCountryId, countriesMap);
+
   // Initial diplomatic relations with all other nations
   const relations: Record<string, DiplomaticRelation> = {};
   for (const c of bundle.countries) {
@@ -365,7 +388,12 @@ export function createInitialCampaign(
         status = 'non_aggression';
       }
     }
-    relations[c.id] = { countryId: c.id, score, status };
+    relations[c.id] = {
+      countryId: c.id,
+      score,
+      status,
+      intelNetworkLevel: intelligence.networks[c.id]?.infiltration ?? 0,
+    };
   }
 
   const economyPolicy: EconomyPolicy = {
@@ -442,6 +470,7 @@ export function createInitialCampaign(
     ministryBudgets: getInitialMinistryBudgets(),
     ministryLevels: getInitialMinistryLevels(),
     completedMinistryActions: {},
+    intelligence,
     resolvedEventIds: [],
     activeEvent: null,
     pendingEvents: [],
@@ -541,14 +570,26 @@ export function calculateMonthlyProjection(
   const interiorMin = CABINET_CANDIDATES.interior.find((m) => m.name === campaign.cabinet.interior);
   const intelMin = CABINET_CANDIDATES.intelligence.find((m) => m.name === campaign.cabinet.intelligence);
 
+  const isGovernmentInExile = ownedCities.length === 0;
+  const exileResistanceIncome = isGovernmentInExile ? 45 : 0;
   let treasuryDelta = Number(
-    (grossRevenue + tradeIncome + (treasuryMin?.treasuryBonus ?? 0) - budgetCost - armyUpkeep - debtInterest).toFixed(1)
+    (
+      grossRevenue +
+      tradeIncome +
+      exileResistanceIncome +
+      (treasuryMin?.treasuryBonus ?? 0) -
+      budgetCost -
+      armyUpkeep -
+      debtInterest
+    ).toFixed(1)
   );
   let manpowerDelta = Math.round(450 + ownedCities.length * 42 + buildingManpower + pol.budgetDefense * 6);
   let techDelta = Number((2.1 + pol.budgetRnd * 0.09 + pol.budgetEducation * 0.04 + buildingTech).toFixed(2));
   let bureaucracyDelta = Number((2.4 + (interiorMin?.stabilityBonus ?? 0) * 0.6).toFixed(2));
   let diplomacyDelta = Number((1.6 + (foreignMin?.diplomacyBonus ?? 0) * 0.5).toFixed(2));
-  let shadowPointsDelta = Number((1.2 + (intelMin?.shadowBonus ?? 0) * 0.6 + buildingIntel).toFixed(1));
+  let shadowPointsDelta = Number(
+    (1.2 + (isGovernmentInExile ? 2.5 : 0) + (intelMin?.shadowBonus ?? 0) * 0.6 + buildingIntel).toFixed(1)
+  );
 
   let stabilityDelta =
     pol.incomeTax > 32 ? -2 : pol.budgetHealth + pol.budgetEducation >= 45 ? 1 : 0;
@@ -635,37 +676,14 @@ export function calculateMonthlyProjection(
   };
 }
 
+/**
+ * Endless Sandbox Rule: The campaign NEVER ends automatically regardless of Shadow Influence,
+ * Stability, Treasury, Turn/Date, 100% World Conquest, or Government-in-Exile status.
+ */
 export function evaluateOutcome(
-  campaign: CampaignState,
-  config: GameBalanceConfig
+  _campaign: CampaignState,
+  _config: GameBalanceConfig
 ): { outcome: 'ongoing' | 'victory' | 'defeat'; reason: string | null } {
-  const player = campaign.countries[campaign.playerCountryId];
-  if (!player) return { outcome: 'ongoing', reason: null };
-
-  if (player.stability <= config.defeatConditions.maxCollapseStability) {
-    return {
-      outcome: 'defeat',
-      reason: `İstikrar %${player.stability} seviyesine düştü. İç kriz yönetimi devirdi.`,
-    };
-  }
-
-  if (player.treasury <= config.defeatConditions.minBankruptTreasury) {
-    return {
-      outcome: 'defeat',
-      reason: `Devlet hazinesi ${player.treasury} ile iflas sınırının altına indi.`,
-    };
-  }
-
-  if (
-    player.shadowInfluence >= config.victoryConditions.minShadowInfluence &&
-    player.stability >= config.victoryConditions.minStability
-  ) {
-    return {
-      outcome: 'victory',
-      reason: `Gölge etkisi %${player.shadowInfluence} ve istikrar %${player.stability} ile küresel gölge hegemonyası kuruldu.`,
-    };
-  }
-
   return { outcome: 'ongoing', reason: null };
 }
 
@@ -1124,8 +1142,6 @@ export function advanceSimulationStep(
   daysToAdvance = 30,
   deterministicEventIdx?: number
 ): CampaignState {
-  if (campaign.outcome !== 'ongoing') return campaign;
-
   // First progress marching armies and tactical military orders/supply/plans
   let working = resolveMarchingArmies(campaign, config, daysToAdvance >= 15 ? 1.0 : 0.38);
   working = processMilitarySimulationTick(working, daysToAdvance);
@@ -1263,17 +1279,13 @@ export function advanceSimulationStep(
     logs: baseLogs,
   };
 
-  const evalResult = evaluateOutcome(nextState, config);
-  if (evalResult.outcome !== 'ongoing') {
-    return {
-      ...nextState,
-      outcome: evalResult.outcome,
-      outcomeReason: evalResult.reason,
-      activeEvent: null,
-    };
-  }
+  const intelUpdatedState = processIntelligenceSimulationTick(nextState);
 
-  return nextState;
+  return {
+    ...intelUpdatedState,
+    outcome: 'ongoing',
+    outcomeReason: null,
+  };
 }
 
 /** Backwards-compatible monthly turn advance helper */
@@ -1501,6 +1513,8 @@ export function applyDiplomaticAction(
     const nextNet = Math.min(100, prevNet + 25);
     const dateLabel = formatTurnDate(campaign.year, campaign.month, campaign.day);
     const msg = `${target.name} içinde gizli istihbarat ağı genişletildi (%${nextNet} kapsama).`;
+    const prevIntel = campaign.intelligence;
+    const prevTargetNet = prevIntel?.networks?.[targetCountryId];
     return {
       ok: true,
       message: msg,
@@ -1521,6 +1535,23 @@ export function applyDiplomaticAction(
             intelNetworkLevel: nextNet,
           },
         },
+        intelligence: prevIntel
+          ? {
+              ...prevIntel,
+              networks: {
+                ...prevIntel.networks,
+                [targetCountryId]: {
+                  countryId: targetCountryId,
+                  infiltration: nextNet,
+                  assignedAgents: prevTargetNet?.assignedAgents ?? 0,
+                  activeMediaCampaign: prevTargetNet?.activeMediaCampaign ?? false,
+                  doubleAgentBonus: prevTargetNet?.doubleAgentBonus ?? 0,
+                  puppetAligned: prevTargetNet?.puppetAligned,
+                  lastScandalTurn: prevTargetNet?.lastScandalTurn,
+                },
+              },
+            }
+          : prevIntel,
         logs: [
           {
             id: `log-intel-${Date.now()}`,
@@ -1631,6 +1662,8 @@ export function applyDiplomaticAction(
           status: nextStatus,
           casusBelli: nextCasusBelli,
           casusBelliReason: nextCasusBelliReason,
+          enemyCasusBelliAgainstPlayer: currentRel.enemyCasusBelliAgainstPlayer,
+          enemyCasusBelliReason: currentRel.enemyCasusBelliReason,
           intelNetworkLevel: currentRel.intelNetworkLevel ?? 0,
         },
       },
@@ -1728,11 +1761,10 @@ export function applyEventChoice(
     ],
   };
 
-  const evalResult = evaluateOutcome(nextState, config);
   return {
     ...nextState,
-    outcome: evalResult.outcome,
-    outcomeReason: evalResult.reason,
+    outcome: 'ongoing',
+    outcomeReason: null,
   };
 }
 
@@ -1831,12 +1863,11 @@ export function executeCovertOperation(
     ],
   };
 
-  const evalResult = evaluateOutcome(nextState, config);
   return {
     next: {
       ...nextState,
-      outcome: evalResult.outcome,
-      outcomeReason: evalResult.reason,
+      outcome: 'ongoing',
+      outcomeReason: null,
     },
     ok: true,
     message,
@@ -3427,7 +3458,11 @@ export function isEnemyArmyRevealedByRadar(
 ): boolean {
   if (enemyArmy.countryId === campaign.playerCountryId) return true;
   const rel = campaign.relations[enemyArmy.countryId];
-  if (rel?.status === 'alliance' || (rel?.intelNetworkLevel ?? 0) >= 25) return true;
+  const networkLevel = Math.max(
+    rel?.intelNetworkLevel ?? 0,
+    campaign.intelligence?.networks?.[enemyArmy.countryId]?.infiltration ?? 0
+  );
+  if (rel?.status === 'alliance' || networkLevel >= 25) return true;
 
   const enemyCity = campaign.cities[enemyArmy.provinceId];
   if (!enemyCity) return false;
@@ -3445,5 +3480,1197 @@ export function isEnemyArmyRevealedByRadar(
 
   return false;
 }
+
+// ============================================================================
+// INTELLIGENCE AGENCY & SHADOW OPERATIONS ENGINE (MİT / CIA / MOSSAD / SVR ...)
+// ============================================================================
+
+function ensureTargetPartyShares(country: CountryData): PartyShare[] {
+  if (country.partyShares && country.partyShares.length > 0) {
+    return country.partyShares.map((p) => ({ ...p }));
+  }
+  const opp1 = country.oppositionParties?.[0] ?? 'Ana Muhalefet Bloğu';
+  const opp2 = country.oppositionParties?.[1] ?? 'Diğer Partiler';
+  return [
+    { name: country.rulingParty, share: 48, color: '#eab308' },
+    { name: opp1, share: 32, color: '#38bdf8' },
+    { name: opp2, share: 20, color: '#64748b' },
+  ];
+}
+
+function injectOrGrowProxyPartyShare(
+  country: CountryData,
+  proxyName: string,
+  proxyColor: string,
+  targetVoteShare: number
+): PartyShare[] {
+  const shares = ensureTargetPartyShares(country);
+  const clampedTarget = Math.max(2, Math.min(65, Math.round(targetVoteShare)));
+  const existingIdx = shares.findIndex((p) => p.name === proxyName);
+  const prevShare = existingIdx >= 0 ? shares[existingIdx].share : 0;
+  const delta = Math.max(0, clampedTarget - prevShare);
+
+  const others = shares.filter((_, idx) => idx !== existingIdx);
+  let remainingDrain = delta;
+  const adjustedOthers = others.map((p, idx) => {
+    // Erode ruling party first, then remaining blocs proportionally
+    const maxCut = Math.max(0, p.share - 4);
+    const desired = idx === 0 ? Math.ceil(remainingDrain * 0.65) : Math.ceil(remainingDrain * 0.35);
+    const cut = Math.min(maxCut, Math.min(remainingDrain, desired));
+    remainingDrain -= cut;
+    return { ...p, share: p.share - cut };
+  });
+
+  if (remainingDrain > 0) {
+    for (const p of adjustedOthers) {
+      if (remainingDrain <= 0) break;
+      const cut = Math.min(Math.max(0, p.share - 3), remainingDrain);
+      p.share -= cut;
+      remainingDrain -= cut;
+    }
+  }
+
+  const othersTotal = adjustedOthers.reduce((s, p) => s + p.share, 0);
+  const finalProxyShare = Math.max(2, 100 - othersTotal);
+
+  return [
+    ...adjustedOthers,
+    { name: proxyName, share: finalProxyShare, color: proxyColor },
+  ];
+}
+
+function getOrCreateTargetNetwork(
+  campaign: CampaignState,
+  targetCountryId: string
+): TargetIntelNetwork {
+  const existing = campaign.intelligence?.networks?.[targetCountryId];
+  if (existing) return { ...existing };
+  return {
+    countryId: targetCountryId,
+    infiltration: campaign.relations[targetCountryId]?.intelNetworkLevel ?? 0,
+    assignedAgents: 0,
+    activeMediaCampaign: false,
+    doubleAgentBonus: 0,
+  };
+}
+
+/**
+ * Processes monthly intelligence network growth, monthly covert proxy funding,
+ * active media campaigns, and foreign spy threat detection/progression.
+ */
+export function processIntelligenceSimulationTick(campaign: CampaignState): CampaignState {
+  const intel = campaign.intelligence;
+  const player = campaign.countries[campaign.playerCountryId];
+  if (!intel || !player) return campaign;
+
+  const cyber = intel.directorates.cyber ?? { id: 'cyber', level: 1, budget: 50 };
+  const counter = intel.directorates.counterintel ?? { id: 'counterintel', level: 1, budget: 50 };
+  const field = intel.directorates.field_agents ?? { id: 'field_agents', level: 1, budget: 50 };
+  const foreignOps = intel.directorates.foreign_ops ?? { id: 'foreign_ops', level: 1, budget: 50 };
+
+  let treasurySpent = Math.round(
+    (cyber.budget + counter.budget + field.budget + foreignOps.budget) * 0.055
+  );
+
+  const nextCountries = { ...campaign.countries };
+  const nextRelations = { ...campaign.relations };
+  const nextNetworks = { ...intel.networks };
+  const nextProxyParties = { ...intel.proxyParties };
+
+  // 1. Passive Infiltration Growth from Assigned Field Agents & Cyber Directorate
+  for (const [targetId, net] of Object.entries(nextNetworks)) {
+    if (!nextCountries[targetId] || targetId === campaign.playerCountryId) continue;
+    let inf = net.infiltration;
+    if (net.assignedAgents > 0 && inf < 100) {
+      const cyberGain = cyber.level + Math.round(cyber.budget / 45);
+      const gain = Math.max(2, net.assignedAgents * 4 + cyberGain);
+      inf = Math.min(100, inf + gain);
+    }
+    nextNetworks[targetId] = { ...net, infiltration: inf };
+
+    if (nextRelations[targetId]) {
+      nextRelations[targetId] = {
+        ...nextRelations[targetId],
+        intelNetworkLevel: inf,
+      };
+    }
+
+    // Ongoing media disinformation gently erodes target stability
+    if (net.activeMediaCampaign) {
+      const tc = nextCountries[targetId];
+      if (tc) {
+        nextCountries[targetId] = {
+          ...tc,
+          stability: clampStat(tc.stability - 2),
+          publicSupport: clampStat(tc.publicSupport - 2),
+        };
+      }
+      treasurySpent += 12;
+    }
+  }
+
+  // 2. Monthly Offshore Funding for Covert Proxy Parties
+  for (const [targetId, party] of Object.entries(nextProxyParties)) {
+    if (party.monthlyFunding <= 0) continue;
+    const tc = nextCountries[targetId];
+    if (!tc) continue;
+    if (player.treasury - treasurySpent < party.monthlyFunding) continue;
+
+    treasurySpent += party.monthlyFunding;
+    const voteGain = party.monthlyFunding >= 90 ? 4 : party.monthlyFunding >= 50 ? 3 : 2;
+    const nextShare = Math.min(60, party.voteShare + voteGain);
+    const meta = PROXY_IDEOLOGY_META[party.ideology];
+
+    nextProxyParties[targetId] = {
+      ...party,
+      voteShare: nextShare,
+    };
+    nextCountries[targetId] = {
+      ...tc,
+      partyShares: injectOrGrowProxyPartyShare(tc, party.name, meta.color, nextShare),
+      stability: clampStat(tc.stability - 1),
+    };
+  }
+
+  // 3. Foreign Spy Threats progression & passive Counterintel detection
+  const counterStrength = counter.level * 12 + Math.round(counter.budget * 0.35);
+  let intelLeak = 0;
+  const nextThreats = intel.foreignThreats.map((threat) => {
+    if (threat.status !== 'active') return threat;
+    const progressStep = Math.max(1, 5 - Math.floor(counter.level * 0.8));
+    const nextProgress = Math.min(100, threat.infiltrationProgress + progressStep);
+    const autoDetected =
+      threat.detected || (counterStrength >= 48 && nextProgress >= 42);
+    if (nextProgress >= 75) {
+      intelLeak += 1;
+    }
+    return {
+      ...threat,
+      infiltrationProgress: nextProgress,
+      detected: autoDetected,
+      discoveredTurn: autoDetected ? threat.discoveredTurn ?? campaign.turn : undefined,
+    };
+  });
+
+  nextCountries[campaign.playerCountryId] = {
+    ...player,
+    treasury: Math.round(player.treasury - treasurySpent),
+    intelNetwork: clampStat(player.intelNetwork - intelLeak),
+  };
+
+  return {
+    ...campaign,
+    countries: nextCountries,
+    relations: nextRelations,
+    intelligence: {
+      ...intel,
+      networks: nextNetworks,
+      proxyParties: nextProxyParties,
+      foreignThreats: nextThreats,
+    },
+  };
+}
+
+/** Upgrades one of the 4 Intelligence Directorates (Sv.1 -> Sv.5) */
+export function upgradeIntelDirectorate(
+  campaign: CampaignState,
+  dirId: IntelDirectorateId
+): { ok: boolean; next: CampaignState; message: string } {
+  const player = campaign.countries[campaign.playerCountryId];
+  const intel = campaign.intelligence;
+  if (!player || !intel) return { ok: false, next: campaign, message: 'İstihbarat teşkilatı bulunamadı.' };
+
+  const current = intel.directorates[dirId];
+  if (!current) return { ok: false, next: campaign, message: 'Daire bulunamadı.' };
+  if (current.level >= 5) {
+    return { ok: false, next: campaign, message: 'Bu daire zaten azami (Sv. 5) seviyesinde.' };
+  }
+
+  const cost = getDirectorateUpgradeCost(dirId, current.level);
+  if (player.treasury < cost) {
+    return { ok: false, next: campaign, message: `Yetersiz hazine (Gerekli: ${cost} Altın).` };
+  }
+
+  const def = INTEL_DIRECTORATES.find((d) => d.id === dirId);
+  const nextLevel = current.level + 1;
+  const dateLabel = formatTurnDate(campaign.year, campaign.month, campaign.day);
+  const msg = `${def?.name ?? dirId} Sv. ${nextLevel} seviyesine yükseltildi (-${cost} Altın).`;
+
+  return {
+    ok: true,
+    message: msg,
+    next: {
+      ...campaign,
+      countries: {
+        ...campaign.countries,
+        [campaign.playerCountryId]: {
+          ...player,
+          treasury: Math.round(player.treasury - cost),
+          intelNetwork: clampStat(player.intelNetwork + 3),
+        },
+      },
+      intelligence: {
+        ...intel,
+        directorates: {
+          ...intel.directorates,
+          [dirId]: { ...current, level: nextLevel },
+        },
+      },
+      logs: [
+        {
+          id: `log-intel-upg-${Date.now()}`,
+          turn: campaign.turn,
+          dateLabel,
+          title: 'Teşkilat Modernizasyonu',
+          detail: msg,
+          tone: 'positive',
+        },
+        ...campaign.logs.slice(0, 29),
+      ],
+    },
+  };
+}
+
+/** Updates budget allocation (0..100) for one of the 4 Intelligence Directorates */
+export function updateIntelDirectorateBudget(
+  campaign: CampaignState,
+  dirId: IntelDirectorateId,
+  budget: number
+): CampaignState {
+  const intel = campaign.intelligence;
+  if (!intel || !intel.directorates[dirId]) return campaign;
+  const clamped = Math.max(0, Math.min(100, Math.round(budget)));
+  return {
+    ...campaign,
+    intelligence: {
+      ...intel,
+      directorates: {
+        ...intel.directorates,
+        [dirId]: {
+          ...intel.directorates[dirId],
+          budget: clamped,
+        },
+      },
+    },
+  };
+}
+
+/** Assigns (+1) or recalls (-1) a field agent to/from a target country's infiltration network */
+export function deployIntelAgent(
+  campaign: CampaignState,
+  targetCountryId: string,
+  delta: 1 | -1
+): { ok: boolean; next: CampaignState; message: string } {
+  const intel = campaign.intelligence;
+  const target = campaign.countries[targetCountryId];
+  if (!intel || !target || targetCountryId === campaign.playerCountryId) {
+    return { ok: false, next: campaign, message: 'Geçerli hedef ülke bulunamadı.' };
+  }
+
+  const net = getOrCreateTargetNetwork(campaign, targetCountryId);
+  if (delta > 0) {
+    const used = getAssignedAgentsCount(intel);
+    const maxAgents = getMaxFieldAgents(intel);
+    if (used >= maxAgents) {
+      return {
+        ok: false,
+        next: campaign,
+        message: `Aktif saha ajanı limiti dolu (${used}/${maxAgents}). Saha Ajanları Dairesini yükseltin.`,
+      };
+    }
+    if (net.assignedAgents >= 4) {
+      return {
+        ok: false,
+        next: campaign,
+        message: `${target.name} içinde azami 4 saha ajanı görevlendirilebilir.`,
+      };
+    }
+  } else if (net.assignedAgents <= 0) {
+    return { ok: false, next: campaign, message: 'Bu ülkede geri çekilecek ajan yok.' };
+  }
+
+  const nextAgents = net.assignedAgents + delta;
+  const immediateInf = delta > 0 ? Math.min(100, Math.max(net.infiltration, 8)) : net.infiltration;
+  const currentRel = campaign.relations[targetCountryId] ?? {
+    countryId: targetCountryId,
+    score: 0,
+    status: 'neutral' as DiplomaticStatus,
+  };
+
+  return {
+    ok: true,
+    message:
+      delta > 0
+        ? `${target.name} sahasına yeni ajan konuşlandırıldı (${nextAgents} aktif ajan).`
+        : `${target.name} sahasından bir ajan merkeze çekildi (${nextAgents} aktif ajan).`,
+    next: {
+      ...campaign,
+      relations: {
+        ...campaign.relations,
+        [targetCountryId]: {
+          ...currentRel,
+          intelNetworkLevel: immediateInf,
+        },
+      },
+      intelligence: {
+        ...intel,
+        networks: {
+          ...intel.networks,
+          [targetCountryId]: {
+            ...net,
+            assignedAgents: nextAgents,
+            infiltration: immediateInf,
+          },
+        },
+      },
+    },
+  };
+}
+
+/** Immediately expands infiltration coverage (+25%) in a target country for Gold */
+export function boostInfiltrationNetwork(
+  campaign: CampaignState,
+  targetCountryId: string
+): { ok: boolean; next: CampaignState; message: string } {
+  const player = campaign.countries[campaign.playerCountryId];
+  const target = campaign.countries[targetCountryId];
+  const intel = campaign.intelligence;
+  if (!player || !target || !intel || targetCountryId === campaign.playerCountryId) {
+    return { ok: false, next: campaign, message: 'Hedef ülke bulunamadı.' };
+  }
+
+  const net = getOrCreateTargetNetwork(campaign, targetCountryId);
+  if (net.infiltration >= 100) {
+    return {
+      ok: false,
+      next: campaign,
+      message: `${target.name} içinde zaten %100 Kozmik Oda sızması sağlandı.`,
+    };
+  }
+
+  const costGold = 65;
+  if (player.treasury < costGold) {
+    return { ok: false, next: campaign, message: `Yetersiz hazine (Gerekli: ${costGold} Altın).` };
+  }
+
+  const nextInf = Math.min(100, net.infiltration + 25);
+  const currentRel = campaign.relations[targetCountryId] ?? {
+    countryId: targetCountryId,
+    score: 0,
+    status: 'neutral' as DiplomaticStatus,
+  };
+  const dateLabel = formatTurnDate(campaign.year, campaign.month, campaign.day);
+  const agency = getAgencyProfile(player);
+  const msg = `${agency.agencyShort} ${target.name} sızma ağını %${nextInf} seviyesine yükseltti!`;
+
+  return {
+    ok: true,
+    message: msg,
+    next: {
+      ...campaign,
+      countries: {
+        ...campaign.countries,
+        [campaign.playerCountryId]: {
+          ...player,
+          treasury: Math.round(player.treasury - costGold),
+          intelNetwork: clampStat(player.intelNetwork + 2),
+        },
+      },
+      relations: {
+        ...campaign.relations,
+        [targetCountryId]: {
+          ...currentRel,
+          intelNetworkLevel: nextInf,
+        },
+      },
+      intelligence: {
+        ...intel,
+        networks: {
+          ...intel.networks,
+          [targetCountryId]: {
+            ...net,
+            infiltration: nextInf,
+          },
+        },
+      },
+      logs: [
+        {
+          id: `log-inf-${Date.now()}`,
+          turn: campaign.turn,
+          dateLabel,
+          title: `Sızma Ağı · ${target.name} (%${nextInf})`,
+          detail: msg,
+          tone: 'positive',
+        },
+        ...campaign.logs.slice(0, 29),
+      ],
+    },
+  };
+}
+
+/** Creates a covert proxy political party inside a target country (requires >= 25% infiltration) */
+export function createCovertProxyParty(
+  campaign: CampaignState,
+  targetCountryId: string,
+  partyName: string,
+  ideology: ProxyPartyIdeology
+): { ok: boolean; next: CampaignState; message: string } {
+  const player = campaign.countries[campaign.playerCountryId];
+  const target = campaign.countries[targetCountryId];
+  const intel = campaign.intelligence;
+  if (!player || !target || !intel || targetCountryId === campaign.playerCountryId) {
+    return { ok: false, next: campaign, message: 'Hedef ülke bulunamadı.' };
+  }
+
+  const trimmed = partyName.trim();
+  if (trimmed.length < 3) {
+    return { ok: false, next: campaign, message: 'Paravan parti adı en az 3 karakter olmalıdır.' };
+  }
+
+  if (intel.proxyParties[targetCountryId]) {
+    return {
+      ok: false,
+      next: campaign,
+      message: `${target.name} içinde zaten aktif bir paravan partiniz bulunuyor.`,
+    };
+  }
+
+  const net = getOrCreateTargetNetwork(campaign, targetCountryId);
+  if (net.infiltration < 25) {
+    return {
+      ok: false,
+      next: campaign,
+      message: `Gizli siyasi parti kurmak için ${target.name} içinde en az %25 sızma ağı gerekli.`,
+    };
+  }
+
+  const costGold = 120;
+  if (player.treasury < costGold) {
+    return { ok: false, next: campaign, message: `Yetersiz hazine (Gerekli: ${costGold} Altın).` };
+  }
+
+  const meta = PROXY_IDEOLOGY_META[ideology];
+  const initialVote = Math.min(16, 8 + Math.floor(net.infiltration / 25));
+  const proxyParty: CovertProxyParty = {
+    id: `proxy-${targetCountryId.toLowerCase()}-${Date.now()}`,
+    targetCountryId,
+    name: trimmed,
+    ideology,
+    voteShare: initialVote,
+    monthlyFunding: 25,
+    foundedTurn: campaign.turn,
+    exposed: false,
+  };
+
+  const nextPartyShares = injectOrGrowProxyPartyShare(target, trimmed, meta.color, initialVote);
+  const dateLabel = formatTurnDate(campaign.year, campaign.month, campaign.day);
+  const msg = `${target.name} içinde "${trimmed}" paravan siyasi partisi kuruldu (%${initialVote} başlangıç oyu).`;
+
+  return {
+    ok: true,
+    message: msg,
+    next: {
+      ...campaign,
+      countries: {
+        ...campaign.countries,
+        [campaign.playerCountryId]: {
+          ...player,
+          treasury: Math.round(player.treasury - costGold),
+          shadowInfluence: clampStat(player.shadowInfluence + 2),
+        },
+        [targetCountryId]: {
+          ...target,
+          partyShares: nextPartyShares,
+          stability: clampStat(target.stability - 2),
+        },
+      },
+      intelligence: {
+        ...intel,
+        proxyParties: {
+          ...intel.proxyParties,
+          [targetCountryId]: proxyParty,
+        },
+      },
+      logs: [
+        {
+          id: `log-proxy-${Date.now()}`,
+          turn: campaign.turn,
+          dateLabel,
+          title: `Paravan Parti · ${target.name}`,
+          detail: msg,
+          tone: 'positive',
+        },
+        ...campaign.logs.slice(0, 29),
+      ],
+    },
+  };
+}
+
+/** Sends covert black-money cash injection (burst) or configures monthly offshore funding for a proxy party */
+export function fundCovertProxyParty(
+  campaign: CampaignState,
+  targetCountryId: string,
+  mode: 'burst' | 'monthly',
+  monthlyAmount?: 0 | 25 | 55 | 95
+): { ok: boolean; next: CampaignState; message: string } {
+  const player = campaign.countries[campaign.playerCountryId];
+  const target = campaign.countries[targetCountryId];
+  const intel = campaign.intelligence;
+  const party = intel?.proxyParties?.[targetCountryId];
+  if (!player || !target || !intel || !party) {
+    return { ok: false, next: campaign, message: 'Bu ülkede fonlanacak paravan parti bulunamadı.' };
+  }
+
+  if (mode === 'monthly') {
+    const nextMonthly = monthlyAmount ?? 25;
+    return {
+      ok: true,
+      message:
+        nextMonthly === 0
+          ? `${party.name} aylık gizli fonlaması durduruldu.`
+          : `${party.name} aylık offshore fonu ${nextMonthly} Altın/ay olarak ayarlandı.`,
+      next: {
+        ...campaign,
+        intelligence: {
+          ...intel,
+          proxyParties: {
+            ...intel.proxyParties,
+            [targetCountryId]: {
+              ...party,
+              monthlyFunding: nextMonthly,
+            },
+          },
+        },
+      },
+    };
+  }
+
+  // One-shot covert black-money / crypto burst injection
+  const burstCost = 110;
+  if (player.treasury < burstCost) {
+    return { ok: false, next: campaign, message: `Yetersiz hazine (Gerekli: ${burstCost} Altın).` };
+  }
+
+  const nextVote = Math.min(62, party.voteShare + 7);
+  const meta = PROXY_IDEOLOGY_META[party.ideology];
+  const nextPartyShares = injectOrGrowProxyPartyShare(target, party.name, meta.color, nextVote);
+  const dateLabel = formatTurnDate(campaign.year, campaign.month, campaign.day);
+  const msg = `"${party.name}" hesabına gizli kripto/kara para aktarıldı! Oy oranı %${nextVote} oldu.`;
+
+  return {
+    ok: true,
+    message: msg,
+    next: {
+      ...campaign,
+      countries: {
+        ...campaign.countries,
+        [campaign.playerCountryId]: {
+          ...player,
+          treasury: Math.round(player.treasury - burstCost),
+          shadowInfluence: clampStat(player.shadowInfluence + 2),
+        },
+        [targetCountryId]: {
+          ...target,
+          partyShares: nextPartyShares,
+          stability: clampStat(target.stability - 3),
+          publicSupport: clampStat(target.publicSupport - 4),
+        },
+      },
+      intelligence: {
+        ...intel,
+        proxyParties: {
+          ...intel.proxyParties,
+          [targetCountryId]: {
+            ...party,
+            voteShare: nextVote,
+          },
+        },
+      },
+      logs: [
+        {
+          id: `log-fund-${Date.now()}`,
+          turn: campaign.turn,
+          dateLabel,
+          title: `Gizli Fonlama · ${target.name}`,
+          detail: msg,
+          tone: 'positive',
+        },
+        ...campaign.logs.slice(0, 29),
+      ],
+    },
+  };
+}
+
+/**
+ * Executes a high-risk covert operation (Coup, Assassination, Blackmail, Sabotage, Media Disinfo).
+ * Computes exact Success% and Exposure% odds; rolls (or uses deterministic test rolls);
+ * applies operation effects on success AND full Diplomatic Scandal consequences on exposure!
+ */
+export function launchSpyOperation(
+  campaign: CampaignState,
+  targetCountryId: string,
+  opType: SpyOperationType,
+  options?: {
+    assassinationRole?: AssassinationTargetRole;
+    rolls?: { successRoll: number; exposureRoll: number };
+  }
+): {
+  ok: boolean;
+  succeeded: boolean;
+  exposed: boolean;
+  next: CampaignState;
+  message: string;
+} {
+  const player = campaign.countries[campaign.playerCountryId];
+  const target = campaign.countries[targetCountryId];
+  const intel = campaign.intelligence;
+  if (!player || !target || !intel || targetCountryId === campaign.playerCountryId) {
+    return {
+      ok: false,
+      succeeded: false,
+      exposed: false,
+      next: campaign,
+      message: 'Hedef ülke bulunamadı.',
+    };
+  }
+
+  const role = options?.assassinationRole ?? 'chief_of_staff';
+  const odds = computeOperationOdds(campaign, targetCountryId, opType, role);
+  if (!odds.unlocked) {
+    return {
+      ok: false,
+      succeeded: false,
+      exposed: false,
+      next: campaign,
+      message: odds.lockReason ?? 'Operasyon şartları sağlanmadı.',
+    };
+  }
+
+  const opMeta = SPY_OPERATIONS_CATALOG.find((o) => o.id === opType)!;
+  const playerAgency = getAgencyProfile(player);
+  const dateLabel = formatTurnDate(campaign.year, campaign.month, campaign.day);
+
+  const successRoll =
+    options?.rolls?.successRoll ?? Math.floor(Math.random() * 100) + 1;
+  const exposureRoll =
+    options?.rolls?.exposureRoll ?? Math.floor(Math.random() * 100) + 1;
+
+  const succeeded = successRoll <= odds.successChance;
+  // Failed operations have slightly elevated exposure risk (+12%)
+  const effectiveExposure = succeeded ? odds.exposureRisk : Math.min(95, odds.exposureRisk + 12);
+  const exposed = exposureRoll <= effectiveExposure;
+
+  const nextCountries = { ...campaign.countries };
+  const nextCities = { ...campaign.cities };
+  let nextArmies = campaign.armies.map((a) => ({ ...a }));
+  const nextRelations = { ...campaign.relations };
+  const nextNetworks = { ...intel.networks };
+  const nextProxyParties = { ...intel.proxyParties };
+  let nextScandals = [...intel.scandals];
+  let nextPendingEvents = [...(campaign.pendingEvents ?? [])];
+
+  const currentRel: DiplomaticRelation = nextRelations[targetCountryId] ?? {
+    countryId: targetCountryId,
+    score: 0,
+    status: 'neutral',
+  };
+  const currentNet = getOrCreateTargetNetwork(campaign, targetCountryId);
+
+  let updatedPlayer = {
+    ...player,
+    treasury: Math.round(player.treasury - odds.costTreasury),
+    intelNetwork: clampStat(player.intelNetwork - odds.costIntel),
+    shadowPoints: player.shadowPoints + 3,
+  };
+  let updatedTarget = { ...target };
+  let updatedRel = { ...currentRel };
+  let updatedNet = { ...currentNet };
+
+  let outcomeSummary = '';
+
+  if (succeeded) {
+    updatedPlayer = {
+      ...updatedPlayer,
+      shadowInfluence: clampStat(updatedPlayer.shadowInfluence + 4),
+    };
+
+    switch (opType) {
+      case 'media_disinfo': {
+        updatedTarget = {
+          ...updatedTarget,
+          stability: clampStat(updatedTarget.stability - 9),
+          publicSupport: clampStat(updatedTarget.publicSupport - 10),
+        };
+        updatedNet = { ...updatedNet, activeMediaCampaign: true };
+        const proxy = nextProxyParties[targetCountryId];
+        if (proxy) {
+          const nextVote = Math.min(62, proxy.voteShare + 5);
+          const pMeta = PROXY_IDEOLOGY_META[proxy.ideology];
+          nextProxyParties[targetCountryId] = { ...proxy, voteShare: nextVote };
+          updatedTarget = {
+            ...updatedTarget,
+            partyShares: injectOrGrowProxyPartyShare(updatedTarget, proxy.name, pMeta.color, nextVote),
+          };
+        }
+        outcomeSummary = `${target.name} medyasında dezenformasyon dalgası başladı! Hedef istikrar -9, halk desteği -10.`;
+        break;
+      }
+
+      case 'sabotage': {
+        // Destroy a building/military facility in one of target's provinces if available
+        const targetCities = Object.values(nextCities).filter((c) => c.countryId === targetCountryId);
+        const cityWithBld = targetCities.find((c) => (c.buildings?.length ?? 0) > 0);
+        let destroyedNote = 'savunma ikmal ağı ağır hasar aldı';
+        if (cityWithBld && cityWithBld.buildings) {
+          const removedId = cityWithBld.buildings[cityWithBld.buildings.length - 1];
+          nextCities[cityWithBld.id] = {
+            ...cityWithBld,
+            buildings: cityWithBld.buildings.slice(0, -1),
+            stability: clampStat(cityWithBld.stability - 10),
+          };
+          destroyedNote = `${cityWithBld.name} içindeki stratejik tesis (${removedId}) imha edildi`;
+        }
+        updatedTarget = {
+          ...updatedTarget,
+          militaryPower: clampStat(updatedTarget.militaryPower - 10, 5, 100),
+          treasury: Math.max(0, Math.round(updatedTarget.treasury - 140)),
+          stability: clampStat(updatedTarget.stability - 6),
+        };
+        nextArmies = nextArmies.map((a) =>
+          a.countryId === targetCountryId
+            ? { ...a, supply: Math.max(15, (a.supply ?? 85) - 25), morale: Math.max(25, (a.morale ?? 80) - 12) }
+            : a
+        );
+        outcomeSummary = `Sabotaj başarılı! ${target.name} ${destroyedNote} (Ordu Gücü -10, Hazine -140).`;
+        break;
+      }
+
+      case 'blackmail': {
+        updatedPlayer = {
+          ...updatedPlayer,
+          treasury: Math.round(updatedPlayer.treasury + 150),
+          prestige: updatedPlayer.prestige + 2,
+        };
+        updatedTarget = {
+          ...updatedTarget,
+          treasury: Math.max(0, Math.round(updatedTarget.treasury - 150)),
+          stability: clampStat(updatedTarget.stability - 5),
+        };
+        updatedRel = {
+          ...updatedRel,
+          score: clampStat(updatedRel.score + 28, -100, 100),
+          status: updatedRel.status === 'embargo' ? 'trade' : updatedRel.status,
+          enemyCasusBelliAgainstPlayer: false,
+          enemyCasusBelliReason: undefined,
+        };
+        outcomeSummary = `Gözdağı & Şantaj başarılı! ${target.leaderName} yönetimi geri adım attı: ambargo/CB iptal, +150 Altın taviz, ilişki +28.`;
+        break;
+      }
+
+      case 'assassination': {
+        const roleDef = ASSASSINATION_ROLES.find((r) => r.id === role)!;
+        if (role === 'chief_of_staff') {
+          updatedTarget = {
+            ...updatedTarget,
+            militaryPower: clampStat(updatedTarget.militaryPower - 14, 5, 100),
+            stability: clampStat(updatedTarget.stability - 10),
+          };
+          nextArmies = nextArmies.map((a) =>
+            a.countryId === targetCountryId
+              ? { ...a, morale: Math.max(18, (a.morale ?? 80) - 25), strength: Math.max(2, Math.round(a.strength * 0.85)) }
+              : a
+          );
+        } else if (role === 'intel_chief') {
+          updatedTarget = {
+            ...updatedTarget,
+            intelNetwork: clampStat(updatedTarget.intelNetwork - 22, 5, 100),
+            stability: clampStat(updatedTarget.stability - 9),
+          };
+          updatedNet = {
+            ...updatedNet,
+            infiltration: Math.min(100, updatedNet.infiltration + 15),
+          };
+        } else if (role === 'defense_minister') {
+          updatedTarget = {
+            ...updatedTarget,
+            stability: clampStat(updatedTarget.stability - 12),
+            militaryPower: clampStat(updatedTarget.militaryPower - 7, 5, 100),
+          };
+        } else {
+          // head_of_state
+          updatedTarget = {
+            ...updatedTarget,
+            leaderName: `${target.name} Geçici Konsey Başkanı`,
+            leaderTitle: 'Geçici Devlet Başkanı',
+            stability: clampStat(updatedTarget.stability - 24),
+            publicSupport: clampStat(updatedTarget.publicSupport - 18),
+          };
+        }
+        outcomeSummary = `Örtülü Tasfiye başarılı! ${target.name} — ${roleDef.label} gizemli bir kaza/saldırı ile etkisiz hale getirildi.`;
+        break;
+      }
+
+      case 'coup': {
+        const proxy = nextProxyParties[targetCountryId];
+        const newRuling = proxy?.name ?? `${player.name} Yanlısı Ulusal Kurtuluş Konseyi`;
+        const newLeader = `${target.name} Geçiş Hükümeti Lideri`;
+        updatedTarget = {
+          ...updatedTarget,
+          rulingParty: newRuling,
+          leaderName: newLeader,
+          leaderTitle: 'Ulusal Geçiş Başkanı',
+          stability: clampStat(Math.max(42, updatedTarget.stability - 14)),
+          partyShares: [
+            { name: newRuling, share: 58, color: '#10b981' },
+            { name: target.rulingParty, share: 22, color: '#ef4444' },
+            { name: 'Diğer Muhalefet', share: 20, color: '#64748b' },
+          ],
+        };
+        updatedRel = {
+          ...updatedRel,
+          score: 85,
+          status: 'alliance',
+          casusBelli: false,
+          enemyCasusBelliAgainstPlayer: false,
+          enemyCasusBelliReason: undefined,
+        };
+        updatedNet = {
+          ...updatedNet,
+          puppetAligned: true,
+        };
+        updatedPlayer = {
+          ...updatedPlayer,
+          prestige: updatedPlayer.prestige + 6,
+          shadowInfluence: clampStat(updatedPlayer.shadowInfluence + 8),
+        };
+        outcomeSummary = `DARBE BAŞARILI! ${target.name} hükümeti devrildi; "${newRuling}" iktidara geldi ve müttefik kukla rejim kuruldu!`;
+        break;
+      }
+    }
+  } else {
+    outcomeSummary = `${target.name} üzerindeki "${opMeta.shortName}" operasyonu saha engelleri nedeniyle başarısız oldu.`;
+  }
+
+  // EXPOSURE -> SEVERE DIPLOMATIC SCANDAL!
+  if (exposed) {
+    const isMajorOp = opType === 'coup' || opType === 'assassination' || opType === 'sabotage';
+    const relationFloor = isMajorOp ? -90 : -55;
+    updatedRel = {
+      ...updatedRel,
+      score: Math.min(updatedRel.score - (isMajorOp ? 75 : 35), relationFloor),
+      status: updatedRel.status === 'war' ? 'war' : 'embargo',
+      enemyCasusBelliAgainstPlayer: true,
+      enemyCasusBelliReason: `${playerAgency.agencyShort} Gizli Operasyon Skandalı (${opMeta.shortName})`,
+    };
+    updatedNet = {
+      ...updatedNet,
+      infiltration: Math.max(0, updatedNet.infiltration - 35),
+      lastScandalTurn: campaign.turn,
+    };
+    updatedPlayer = {
+      ...updatedPlayer,
+      prestige: Math.max(0, updatedPlayer.prestige - (isMajorOp ? 3 : 1)),
+      diplomacyPoints: Math.max(0, Number((updatedPlayer.diplomacyPoints - 4).toFixed(1))),
+    };
+
+    const scandalConseq = isMajorOp
+      ? `Büyükelçiler geri çekildi, ticaret iptal edilip ambargo uygulandı (İlişki ${updatedRel.score}), ${target.name} savaş gerekçesi (Casus Belli) kazandı ve sızma ağımız -%35 darbe aldı.`
+      : `Resmi diplomatik nota verildi, ambargo başlatıldı (İlişki ${updatedRel.score}) ve sızma ağımız -%35 geriledi.`;
+
+    const scandalRecord: DiplomaticScandalRecord = {
+      id: `scandal-${Date.now()}`,
+      turn: campaign.turn,
+      dateLabel,
+      targetCountryId,
+      targetCountryName: target.name,
+      agencyShort: playerAgency.agencyShort,
+      operationLabel: opMeta.name,
+      consequences: scandalConseq,
+    };
+    nextScandals = [scandalRecord, ...nextScandals.slice(0, 14)];
+
+    // Queue non-blocking Diplomatic Scandal crisis event into notification inbox!
+    const scandalEvent: CrisisEvent = {
+      id: `evt-scandal-${targetCountryId}-${campaign.turn}-${Date.now()}`,
+      title: `DİPLOMATİK SKANDAL: ${playerAgency.agencyShort} Operasyonu İfşa Oldu!`,
+      category: 'Diplomasi',
+      severity: 'Kritik',
+      minTurn: campaign.turn,
+      description: `${target.name} karşı istihbaratı, ${playerAgency.agencyShort} tarafından yürütülen "${opMeta.name}" operasyonunu basına sızdırdı! Büyükelçiler geri çekildi ve uluslararası kamuoyunda ağır kriz patlak verdi.`,
+      choices: [
+        {
+          id: 'scandal-deny',
+          label: 'Kesin Dille Yalanla ("Haydut Hücre İddiası")',
+          summary: 'İstihbarat -4 · Gölge +3 · Prestij Korunur',
+          effects: {
+            treasuryDelta: -10,
+            stabilityDelta: -1,
+            shadowInfluenceDelta: 3,
+            intelDelta: -4,
+            publicSupportDelta: 1,
+            militaryDelta: 0,
+          },
+          outcomeText: `${playerAgency.agencyShort} iddiaları "dezenformasyon" olarak reddetti; gerilim yüksek kalmaya devam ediyor.`,
+        },
+        {
+          id: 'scandal-scapegoat',
+          label: 'Saha Şefini Görevden Al & Tazminat Öde',
+          summary: 'Hazine -120 · İstikrar +2 · Kriz Yumuşar',
+          effects: {
+            treasuryDelta: -30,
+            stabilityDelta: 2,
+            shadowInfluenceDelta: -3,
+            intelDelta: -2,
+            publicSupportDelta: -1,
+            militaryDelta: 0,
+          },
+          outcomeText: 'Diplomatik kriz kontrollü biçimde soğutuldu ancak teşkilat içi moral sarsıldı.',
+        },
+      ],
+    };
+    if (nextPendingEvents.length < 5) {
+      nextPendingEvents = [scandalEvent, ...nextPendingEvents];
+    }
+
+    outcomeSummary += ` ⚠️ İFŞA OLDU! ${playerAgency.agencyShort} skandalı patlak verdi (${target.name} ambargo & Casus Belli)!`;
+  }
+
+  updatedRel.intelNetworkLevel = updatedNet.infiltration;
+  nextCountries[campaign.playerCountryId] = updatedPlayer;
+  nextCountries[targetCountryId] = updatedTarget;
+  nextRelations[targetCountryId] = updatedRel;
+  nextNetworks[targetCountryId] = updatedNet;
+
+  return {
+    ok: true,
+    succeeded,
+    exposed,
+    message: outcomeSummary,
+    next: {
+      ...campaign,
+      countries: nextCountries,
+      cities: nextCities,
+      armies: nextArmies,
+      relations: nextRelations,
+      pendingEvents: nextPendingEvents,
+      operationsCount: campaign.operationsCount + 1,
+      intelligence: {
+        ...intel,
+        networks: nextNetworks,
+        proxyParties: nextProxyParties,
+        scandals: nextScandals,
+      },
+      logs: [
+        {
+          id: `log-spyop-${Date.now()}`,
+          turn: campaign.turn,
+          dateLabel,
+          title: exposed
+            ? `SKANDAL: ${opMeta.shortName} (${target.name})`
+            : `${opMeta.shortName} · ${target.name}`,
+          detail: outcomeSummary,
+          tone: exposed ? 'critical' : succeeded ? 'positive' : 'warning',
+        },
+        ...campaign.logs.slice(0, 29),
+      ],
+    },
+  };
+}
+
+/** Runs a domestic Counterintelligence Sweep to uncover hidden foreign sleeper agents */
+export function runCounterIntelSweep(
+  campaign: CampaignState
+): { ok: boolean; revealedCount: number; next: CampaignState; message: string } {
+  const player = campaign.countries[campaign.playerCountryId];
+  const intel = campaign.intelligence;
+  if (!player || !intel) {
+    return { ok: false, revealedCount: 0, next: campaign, message: 'Teşkilat bulunamadı.' };
+  }
+
+  const costGold = 70;
+  if (player.treasury < costGold) {
+    return {
+      ok: false,
+      revealedCount: 0,
+      next: campaign,
+      message: `Yetersiz hazine (Gerekli: ${costGold} Altın).`,
+    };
+  }
+
+  const undetected = intel.foreignThreats.filter((t) => t.status === 'active' && !t.detected);
+  const counterLevel = intel.directorates.counterintel?.level ?? 1;
+  const maxReveal = Math.max(1, Math.min(undetected.length, counterLevel >= 3 ? 2 : 1));
+  const toRevealIds = new Set(undetected.slice(0, maxReveal).map((t) => t.id));
+
+  const nextThreats = intel.foreignThreats.map((t) =>
+    toRevealIds.has(t.id)
+      ? { ...t, detected: true, discoveredTurn: campaign.turn }
+      : t
+  );
+
+  const dateLabel = formatTurnDate(campaign.year, campaign.month, campaign.day);
+  const playerAgency = getAgencyProfile(player);
+  const msg =
+    toRevealIds.size > 0
+      ? `${playerAgency.agencyShort} Kontrespiyonaj süpürmesi ${toRevealIds.size} yabancı ajan hücresini deşifre etti!`
+      : `Süpürme tamamlandı: Yeni gizli hücre tespit edilmedi (İç Güvenlik +3).`;
+
+  return {
+    ok: true,
+    revealedCount: toRevealIds.size,
+    message: msg,
+    next: {
+      ...campaign,
+      countries: {
+        ...campaign.countries,
+        [campaign.playerCountryId]: {
+          ...player,
+          treasury: Math.round(player.treasury - costGold),
+          intelNetwork: clampStat(player.intelNetwork + 2),
+        },
+      },
+      nationalIndices: {
+        ...campaign.nationalIndices,
+        internalSecurity: clampStat((campaign.nationalIndices?.internalSecurity ?? 75) + 3),
+      },
+      intelligence: {
+        ...intel,
+        foreignThreats: nextThreats,
+        counterSweepCooldownTurn: campaign.turn,
+      },
+      logs: [
+        {
+          id: `log-sweep-${Date.now()}`,
+          turn: campaign.turn,
+          dateLabel,
+          title: 'Karşı Casusluk Süpürmesi',
+          detail: msg,
+          tone: toRevealIds.size > 0 ? 'warning' : 'positive',
+        },
+        ...campaign.logs.slice(0, 29),
+      ],
+    },
+  };
+}
+
+/** Resolves a detected foreign spy cell via Capture & Interrogate, Turn Double Agent, or Expel & Expose */
+export function resolveForeignSpyThreat(
+  campaign: CampaignState,
+  threatId: string,
+  action: 'interrogate' | 'turn_double' | 'expel'
+): { ok: boolean; next: CampaignState; message: string } {
+  const player = campaign.countries[campaign.playerCountryId];
+  const intel = campaign.intelligence;
+  if (!player || !intel) {
+    return { ok: false, next: campaign, message: 'Teşkilat bulunamadı.' };
+  }
+
+  const threat = intel.foreignThreats.find((t) => t.id === threatId);
+  if (!threat || threat.status !== 'active' || !threat.detected) {
+    return {
+      ok: false,
+      next: campaign,
+      message: 'İşlem yapılacak tespit edilmiş yabancı ajan hücresi bulunamadı.',
+    };
+  }
+
+  const dateLabel = formatTurnDate(campaign.year, campaign.month, campaign.day);
+  const nextNetworks = { ...intel.networks };
+  const nextRelations = { ...campaign.relations };
+  let updatedPlayer = { ...player };
+  let nextStatus: 'captured' | 'double_agent' | 'expelled' = 'captured';
+  let msg = '';
+
+  if (action === 'interrogate') {
+    nextStatus = 'captured';
+    updatedPlayer = {
+      ...updatedPlayer,
+      intelNetwork: clampStat(updatedPlayer.intelNetwork + 8),
+      shadowPoints: updatedPlayer.shadowPoints + 4,
+    };
+    const origNet = getOrCreateTargetNetwork(campaign, threat.originCountryId);
+    const boosted = Math.min(100, origNet.infiltration + 14);
+    nextNetworks[threat.originCountryId] = { ...origNet, infiltration: boosted };
+    if (nextRelations[threat.originCountryId]) {
+      nextRelations[threat.originCountryId] = {
+        ...nextRelations[threat.originCountryId],
+        intelNetworkLevel: boosted,
+      };
+    }
+    msg = `${threat.agencyShort} ajanı "${threat.codename}" yakalanıp sorgulandı! İstihbarat +8, ${threat.originCountryId} sızma +14%.`;
+  } else if (action === 'turn_double') {
+    nextStatus = 'double_agent';
+    const origNet = getOrCreateTargetNetwork(campaign, threat.originCountryId);
+    const boostedInf = Math.min(100, origNet.infiltration + 20);
+    nextNetworks[threat.originCountryId] = {
+      ...origNet,
+      infiltration: boostedInf,
+      doubleAgentBonus: Math.min(20, origNet.doubleAgentBonus + 10),
+    };
+    if (nextRelations[threat.originCountryId]) {
+      nextRelations[threat.originCountryId] = {
+        ...nextRelations[threat.originCountryId],
+        intelNetworkLevel: boostedInf,
+      };
+    }
+    updatedPlayer = {
+      ...updatedPlayer,
+      shadowInfluence: clampStat(updatedPlayer.shadowInfluence + 4),
+    };
+    msg = `${threat.agencyShort} ajanı "${threat.codename}" ÇİFT TARAFLI AJAN yapıldı! ${threat.originCountryId} sızma +20% ve ifşa riski -%10!`;
+  } else {
+    nextStatus = 'expelled';
+    updatedPlayer = {
+      ...updatedPlayer,
+      prestige: updatedPlayer.prestige + 3,
+      diplomacyPoints: Number((updatedPlayer.diplomacyPoints + 5).toFixed(1)),
+      publicSupport: clampStat(updatedPlayer.publicSupport + 3),
+    };
+    const rel = nextRelations[threat.originCountryId];
+    if (rel) {
+      nextRelations[threat.originCountryId] = {
+        ...rel,
+        score: clampStat(rel.score - 22, -100, 100),
+      };
+    }
+    msg = `${threat.agencyShort} hücresi "${threat.codename}" basına ifşa edilerek sınır dışı edildi! (+3 Prestij · +5 Diplomasi · +3 Halk).`;
+  }
+
+  return {
+    ok: true,
+    message: msg,
+    next: {
+      ...campaign,
+      countries: {
+        ...campaign.countries,
+        [campaign.playerCountryId]: updatedPlayer,
+      },
+      relations: nextRelations,
+      nationalIndices: {
+        ...campaign.nationalIndices,
+        internalSecurity: clampStat((campaign.nationalIndices?.internalSecurity ?? 75) + 4),
+      },
+      intelligence: {
+        ...intel,
+        networks: nextNetworks,
+        foreignThreats: intel.foreignThreats.map((t) =>
+          t.id === threatId ? { ...t, status: nextStatus } : t
+        ),
+      },
+      logs: [
+        {
+          id: `log-ci-${Date.now()}`,
+          turn: campaign.turn,
+          dateLabel,
+          title: `Kontrespiyonaj · ${threat.agencyShort}`,
+          detail: msg,
+          tone: 'positive',
+        },
+        ...campaign.logs.slice(0, 29),
+      ],
+    },
+  };
+}
+
 
 

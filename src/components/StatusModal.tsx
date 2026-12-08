@@ -3,7 +3,7 @@ import type { CampaignState } from '../types/game';
 import { formatTurnDate } from '../game/simulation';
 
 interface StatusModalProps {
-  variant: 'paused' | 'victory' | 'defeat' | 'exit';
+  variant: 'paused' | 'exit';
   campaign?: CampaignState | null;
   onResume?: () => void;
   onOpenSaveManager?: () => void;
@@ -60,14 +60,6 @@ export const StatusModal: React.FC<StatusModalProps> = ({
     );
   }
 
-  const isOutcome = variant === 'victory' || variant === 'defeat';
-  const title =
-    variant === 'paused'
-      ? 'Operasyon Duraklatıldı'
-      : variant === 'victory'
-        ? 'Gölge Hegemonyası Kuruldu'
-        : 'Rejim Çöküşü — Operasyon Sona Erdi';
-
   return (
     <div
       className="fixed inset-0 z-50 flex items-center justify-center bg-black/80 p-4"
@@ -76,29 +68,11 @@ export const StatusModal: React.FC<StatusModalProps> = ({
       aria-labelledby="status-modal-title"
     >
       <div className="w-full max-w-md rounded-2xl border border-[#8cc4df]/28 bg-[#0c1118] p-6 shadow-2xl">
-        <p
-          className={`text-xs font-semibold tracking-wider ${
-            variant === 'victory'
-              ? 'text-[#67c998]'
-              : variant === 'defeat'
-                ? 'text-[#f06e58]'
-                : 'text-[#8cc4df]'
-          }`}
-        >
-          {variant === 'paused'
-            ? 'KOMUTA MASASI'
-            : variant === 'victory'
-              ? 'ZAFER RAPORU'
-              : 'KRİZ SONUÇ RAPORU'}
-        </p>
+        <p className="text-xs font-semibold tracking-wider text-[#8cc4df]">KOMUTA MASASI</p>
 
         <h2 id="status-modal-title" className="mt-1 font-display text-2xl font-bold text-white">
-          {title}
+          Operasyon Duraklatıldı
         </h2>
-
-        {isOutcome && campaign?.outcomeReason && (
-          <p className="mt-2 text-sm leading-relaxed text-[#b9c7d6]">{campaign.outcomeReason}</p>
-        )}
 
         {campaign && player && (
           <div className="mt-5 grid grid-cols-3 gap-2.5 font-mono-num">
@@ -125,7 +99,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             <div className="rounded-xl border border-white/8 bg-[#121822] p-3">
               <span className="block text-[10px] text-[#7f93a8]">HAZİNE</span>
               <span className="mt-1 block text-sm font-semibold text-[#f0c770]">
-                ${player.treasury}B
+                {player.treasury}
               </span>
               <span className="text-[10px] text-[#8395a9]">İstikrar %{player.stability}</span>
             </div>
@@ -133,7 +107,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
         )}
 
         <div className="mt-6 flex flex-col gap-2.5">
-          {variant === 'paused' && onResume && (
+          {onResume && (
             <button
               type="button"
               onClick={onResume}
@@ -143,7 +117,7 @@ export const StatusModal: React.FC<StatusModalProps> = ({
             </button>
           )}
 
-          {variant === 'paused' && onOpenSaveManager && (
+          {onOpenSaveManager && (
             <button
               type="button"
               onClick={onOpenSaveManager}
@@ -156,15 +130,10 @@ export const StatusModal: React.FC<StatusModalProps> = ({
           {onRestart && (
             <button
               type="button"
-              data-start={isOutcome ? 'true' : undefined}
               onClick={onRestart}
-              className={`min-h-[44px] w-full rounded-xl text-sm font-semibold cursor-pointer ${
-                isOutcome
-                  ? 'border border-[#e35c42] bg-[#c93b24] text-white hover:bg-[#db472e]'
-                  : 'border border-white/12 bg-[#141c27] text-[#dce7f2] hover:border-white/30'
-              }`}
+              className="min-h-[44px] w-full rounded-xl border border-white/12 bg-[#141c27] text-sm font-semibold text-[#dce7f2] hover:border-[#38BDF8]/55 cursor-pointer"
             >
-              {isOutcome ? 'Yeni Operasyon Başlat' : 'Yeniden Başlat'}
+              Yeni Operasyon Başlat
             </button>
           )}
 

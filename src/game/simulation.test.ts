@@ -9,31 +9,66 @@ import {
   applyEventChoice,
   applyLobbyDeal,
   assignCommanderToUnit,
+  boostInfiltrationNetwork,
   compareVersions,
   constructBuildingInProvince,
+  createCovertProxyParty,
   createInitialCampaign,
+  deployIntelAgent,
   enactGovernanceLaw,
   evaluateOutcome,
   executeBattlePlan,
   executeCovertOperation,
   executeMinistryAction,
   formatTurnDate,
+  fundCovertProxyParty,
   isEnemyArmyRevealedByRadar,
+  launchSpyOperation,
   materializeAdmin1Province,
   mergeArmyUnits,
   orderArmyMove,
   promoteCommander,
   recruitArmyUnit,
   recruitFromTemplate,
+  resolveForeignSpyThreat,
   resolveMarchingArmies,
+  runCounterIntelSweep,
   setArmyOrder,
   simulateParliamentVote,
   splitArmyUnit,
   toggleLaw,
   updateEconomyPolicy,
+  updateIntelDirectorateBudget,
   updateMinistryBudget,
+  upgradeIntelDirectorate,
   upsertBattlePlan,
 } from './simulation';
+import {
+  computeOperationOdds,
+  generateGraduatedIntelDossier,
+  getAgencyProfile,
+} from './intelligenceData';
+import {
+  buildAdmin1SpatialIndex,
+  normalizeAdmin1NameKey,
+  pickAdmin1Province,
+  queryAdmin1InViewport,
+  type Admin1ProvinceShape,
+} from './admin1Loader';
+import {
+  getDefenseEmblem,
+  getIntelligenceEmblem,
+  getMinistryEmblem,
+  getParliamentEmblem,
+  getPartyEmblem,
+  getStateCoatOfArms,
+} from './emblemRegistry';
+import {
+  getImageCacheStats,
+  isImageCachedLoaded,
+  markImageStatus,
+  resetImageCacheForTests,
+} from '../services/imageCache';
 import { computeCompositionStats } from './militaryData';
 import {
   GOVERNANCE_LAWS,
@@ -208,18 +243,41 @@ test('Economy policy, diplomacy, laws, covert operations, events, and win/loss e
   assert.equal(state.activeEvent, null);
   assert.equal(state.pendingEvents.length, 0);
 
-  // Victory & Defeat checks
-  const winState = {
+  // Endless Sandbox checks: game NEVER auto-ends under max shadow, zero stability, bankruptcy, 100% conquest, or 0 cities (exile)
+  const maxShadowState = {
     ...state,
-    countries: { ...state.countries, TUR: { ...state.countries.TUR, shadowInfluence: 92, stability: 70 } },
+    countries: { ...state.countries, TUR: { ...state.countries.TUR, shadowInfluence: 100, stability: 100 } },
   };
-  assert.equal(evaluateOutcome(winState, bundle.config).outcome, 'victory');
+  assert.equal(evaluateOutcome(maxShadowState, bundle.config).outcome, 'ongoing');
 
-  const loseState = {
+  const crisisState = {
     ...state,
-    countries: { ...state.countries, TUR: { ...state.countries.TUR, stability: 5 } },
+    countries: { ...state.countries, TUR: { ...state.countries.TUR, stability: 0, treasury: -9999 } },
   };
-  assert.equal(evaluateOutcome(loseState, bundle.config).outcome, 'defeat');
+  assert.equal(evaluateOutcome(crisisState, bundle.config).outcome, 'ongoing');
+  const advancedAfterCrisis = advanceTurn(crisisState, bundle.events, bundle.config, 0);
+  assert.equal(advancedAfterCrisis.outcome, 'ongoing');
+  assert.equal(advancedAfterCrisis.turn, crisisState.turn + 1);
+
+  // 100% World Conquest continues seamlessly without ending
+  const worldConquestCities: typeof state.cities = {};
+  for (const [id, city] of Object.entries(state.cities)) {
+    worldConquestCities[id] = { ...city, countryId: 'TUR' };
+  }
+  const worldConquestState = { ...state, cities: worldConquestCities };
+  assert.equal(evaluateOutcome(worldConquestState, bundle.config).outcome, 'ongoing');
+  assert.equal(advanceTurn(worldConquestState, bundle.events, bundle.config, 0).outcome, 'ongoing');
+
+  // Losing all cities (Government-in-Exile / Underground Resistance) continues seamlessly
+  const exileCities: typeof state.cities = {};
+  for (const [id, city] of Object.entries(state.cities)) {
+    exileCities[id] = { ...city, countryId: 'GRC' };
+  }
+  const exileState = { ...state, cities: exileCities };
+  assert.equal(evaluateOutcome(exileState, bundle.config).outcome, 'ongoing');
+  const advancedExile = advanceTurn(exileState, bundle.events, bundle.config, 0);
+  assert.equal(advancedExile.outcome, 'ongoing');
+  assert.equal(advancedExile.turn, exileState.turn + 1);
 });
 
 test('Global Natural Earth Admin-1 dataset includes all 81 Turkish provinces, 51 US states/DC, and materializes worldwide provinces cleanly', () => {
@@ -514,6 +572,291 @@ test('Ranked Commanders (rank enforcement + XP promotion), Tactical Orders, HOI4
   assert.equal(intelBoost.ok, true);
   assert.equal(isEnemyArmyRevealedByRadar(intelBoost.next, distantEnemy), true);
 });
+
+test('Intelligence HQ: Real 2026 agencies, 4 directorates, graduated dossier (25/50/75/100%), and covert proxy party funding', () => {
+  const bundle = loadLiveDataFixture();
+  let state = createInitialCampaign(bundle, 'TUR');
+
+  // Verify real 2026 intelligence agencies & chiefs
+  assert.equal(getAgencyProfile(state.countries.TUR).agencyShort, 'MİT');
+  assert.equal(getAgencyProfile(state.countries.TUR).chiefName, 'İbrahim Kalın');
+  assert.equal(getAgencyProfile(state.countries.USA).agencyShort, 'CIA');
+  assert.equal(getAgencyProfile(state.countries.USA).chiefName, 'John Ratcliffe');
+  assert.equal(getAgencyProfile(state.countries.RUS).agencyShort, 'SVR / FSB');
+  assert.equal(getAgencyProfile(state.countries.RUS).chiefName, 'Sergey Narişkin');
+  assert.equal(getAgencyProfile('ISR').agencyShort, 'MOSSAD');
+  assert.equal(getAgencyProfile('ISR').chiefName, 'David Barnea');
+
+  // Upgrade Cyber Directorate & adjust budget
+  const cyberLvlBefore = state.intelligence.directorates.cyber.level;
+  const upgRes = upgradeIntelDirectorate(state, 'cyber');
+  assert.equal(upgRes.ok, true);
+  state = upgRes.next;
+  assert.equal(state.intelligence.directorates.cyber.level, cyberLvlBefore + 1);
+  state = updateIntelDirectorateBudget(state, 'cyber', 85);
+  assert.equal(state.intelligence.directorates.cyber.budget, 85);
+
+  // Deploy field agent to FRA and verify graduated dossier thresholds (0% -> 25% -> 50% -> 75% -> 100%)
+  const dossier0 = generateGraduatedIntelDossier(state, 'FRA');
+  assert.equal(dossier0.every((t) => !t.unlocked), true);
+
+  const depRes = deployIntelAgent(state, 'FRA', 1);
+  assert.equal(depRes.ok, true);
+  state = depRes.next;
+  assert.equal(state.intelligence.networks.FRA.assignedAgents, 1);
+
+  // Boost FRA infiltration to 100% step by step (8 -> 33 -> 58 -> 83 -> 100)
+  state = boostInfiltrationNetwork(state, 'FRA').next;
+  assert.equal(generateGraduatedIntelDossier(state, 'FRA')[0].unlocked, true);
+  assert.equal(generateGraduatedIntelDossier(state, 'FRA')[1].unlocked, false);
+
+  state = boostInfiltrationNetwork(state, 'FRA').next;
+  assert.equal(generateGraduatedIntelDossier(state, 'FRA')[1].unlocked, true);
+
+  state = boostInfiltrationNetwork(state, 'FRA').next;
+  assert.equal(generateGraduatedIntelDossier(state, 'FRA')[2].unlocked, true);
+
+  state = boostInfiltrationNetwork(state, 'FRA').next;
+  assert.equal(state.intelligence.networks.FRA.infiltration, 100);
+  assert.equal(generateGraduatedIntelDossier(state, 'FRA')[3].unlocked, true);
+
+  // Create covert proxy party in FRA & fund with black money burst
+  const proxyRes = createCovertProxyParty(state, 'FRA', 'Yeni Ufuklar Reform Hareketi', 'reformist');
+  assert.equal(proxyRes.ok, true);
+  state = proxyRes.next;
+  const voteBefore = state.intelligence.proxyParties.FRA.voteShare;
+  assert.ok(
+    state.countries.FRA.partyShares?.some((p) => p.name === 'Yeni Ufuklar Reform Hareketi')
+  );
+
+  const fundRes = fundCovertProxyParty(state, 'FRA', 'burst');
+  assert.equal(fundRes.ok, true);
+  state = fundRes.next;
+  assert.equal(state.intelligence.proxyParties.FRA.voteShare, voteBefore + 7);
+});
+
+test('Covert Operations (Sabotage, Exposed Assassination Diplomatic Scandal, Coup) & Counterintelligence Sweep/Double Agent', () => {
+  const bundle = loadLiveDataFixture();
+  let state = createInitialCampaign(bundle, 'TUR');
+
+  // Give plenty of treasury & 100% infiltration on GRC to test all high-risk operations cleanly
+  state = {
+    ...state,
+    countries: {
+      ...state.countries,
+      TUR: { ...state.countries.TUR, treasury: 3000, intelNetwork: 90, prestige: 25 },
+    },
+    cities: {
+      ...state.cities,
+      athens: { ...state.cities.athens, buildings: ['b_radar_tower', 'b_factory'] },
+    },
+    intelligence: {
+      ...state.intelligence,
+      networks: {
+        ...state.intelligence.networks,
+        GRC: {
+          countryId: 'GRC',
+          infiltration: 100,
+          assignedAgents: 2,
+          activeMediaCampaign: false,
+          doubleAgentBonus: 0,
+        },
+      },
+    },
+  };
+
+  // 1. Successful unexposed Sabotage destroys a building in Athens & hits target military/treasury
+  const sabOdds = computeOperationOdds(state, 'GRC', 'sabotage');
+  assert.equal(sabOdds.unlocked, true);
+  const athensBldsBefore = state.cities.athens.buildings!.length;
+  const sabRes = launchSpyOperation(state, 'GRC', 'sabotage', {
+    rolls: { successRoll: 1, exposureRoll: 100 },
+  });
+  assert.equal(sabRes.ok, true);
+  assert.equal(sabRes.succeeded, true);
+  assert.equal(sabRes.exposed, false);
+  state = sabRes.next;
+  assert.equal(state.cities.athens.buildings!.length, athensBldsBefore - 1);
+
+  // 2. Exposed Assassination triggers severe Diplomatic Scandal (relation <= -90, embargo, enemy Casus Belli, pending crisis event)
+  const prestigeBefore = state.countries.TUR.prestige;
+  const expRes = launchSpyOperation(state, 'GRC', 'assassination', {
+    assassinationRole: 'chief_of_staff',
+    rolls: { successRoll: 1, exposureRoll: 1 },
+  });
+  assert.equal(expRes.ok, true);
+  assert.equal(expRes.exposed, true);
+  state = expRes.next;
+  assert.ok(state.relations.GRC.score <= -90);
+  assert.equal(state.relations.GRC.status, 'embargo');
+  assert.equal(state.relations.GRC.enemyCasusBelliAgainstPlayer, true);
+  assert.ok(state.countries.TUR.prestige < prestigeBefore);
+  assert.equal(state.intelligence.networks.GRC.infiltration, 65); // -35% penalty
+  assert.equal(state.intelligence.scandals.length, 1);
+  assert.ok(state.pendingEvents.some((e) => e.title.includes('MİT')));
+
+  // 3. Restore 100% infiltration & run successful unexposed Coup -> installs allied puppet regime
+  state = {
+    ...state,
+    intelligence: {
+      ...state.intelligence,
+      networks: {
+        ...state.intelligence.networks,
+        GRC: { ...state.intelligence.networks.GRC, infiltration: 100 },
+      },
+    },
+  };
+  const coupRes = launchSpyOperation(state, 'GRC', 'coup', {
+    rolls: { successRoll: 1, exposureRoll: 100 },
+  });
+  assert.equal(coupRes.ok, true);
+  assert.equal(coupRes.succeeded, true);
+  assert.equal(coupRes.exposed, false);
+  state = coupRes.next;
+  assert.equal(state.relations.GRC.status, 'alliance');
+  assert.equal(state.relations.GRC.score, 85);
+  assert.equal(state.intelligence.networks.GRC.puppetAligned, true);
+
+  // 4. Counterintelligence Sweep uncovers hidden foreign spy cell; Turn Double Agent neutralizes & boosts infiltration
+  const detectedBefore = state.intelligence.foreignThreats.filter((t) => t.detected).length;
+  const sweepRes = runCounterIntelSweep(state);
+  assert.equal(sweepRes.ok, true);
+  assert.ok(sweepRes.revealedCount >= 1);
+  state = sweepRes.next;
+  assert.ok(state.intelligence.foreignThreats.filter((t) => t.detected).length > detectedBefore);
+
+  const firstDetected = state.intelligence.foreignThreats.find(
+    (t) => t.status === 'active' && t.detected
+  )!;
+  assert.ok(firstDetected);
+  const dblRes = resolveForeignSpyThreat(state, firstDetected.id, 'turn_double');
+  assert.equal(dblRes.ok, true);
+  state = dblRes.next;
+  assert.equal(
+    state.intelligence.foreignThreats.find((t) => t.id === firstDetected.id)?.status,
+    'double_agent'
+  );
+  assert.ok((state.intelligence.networks[firstDetected.originCountryId]?.doubleAgentBonus ?? 0) >= 10);
+});
+
+test('Admin-1 Spatial Grid Viewport Culling skips off-screen continents and deduplicates multi-cell provinces', () => {
+  const makeBoxProvince = (
+    id: string,
+    name: string,
+    iso3: string,
+    lon: number,
+    lat: number,
+    halfW: number,
+    halfH: number
+  ): Admin1ProvinceShape => {
+    const [cx, cy] = lonLatToWorld(lon, lat);
+    const ring: [number, number][] = [
+      [cx - halfW, cy - halfH],
+      [cx + halfW, cy - halfH],
+      [cx + halfW, cy + halfH],
+      [cx - halfW, cy + halfH],
+      [cx - halfW, cy - halfH],
+    ];
+    return {
+      id,
+      name,
+      normKey: `${iso3}|${normalizeAdmin1NameKey(name)}`,
+      countryIso3: iso3,
+      countryIso2: iso3.slice(0, 2).toLowerCase(),
+      countryName: iso3,
+      lon,
+      lat,
+      centerX: cx,
+      centerY: cy,
+      bbox: { minX: cx - halfW, minY: cy - halfH, maxX: cx + halfW, maxY: cy + halfH },
+      area: halfW * halfH * 4,
+      shadeOffset: 0,
+      rings: [ring],
+      path2d: null,
+    };
+  };
+
+  // Large multi-cell province in Turkey, plus provinces in USA and Australia
+  const turkeyProv = makeBoxProvince('tr-ank', 'Ankara', 'TUR', 32.85, 39.93, 95, 55);
+  const usaProv = makeBoxProvince('us-tx', 'Texas', 'USA', -99.9, 31.96, 40, 30);
+  const ausProv = makeBoxProvince('au-nsw', 'New South Wales', 'AUS', 147.0, -32.0, 40, 30);
+  const provinces = [turkeyProv, usaProv, ausProv];
+
+  const spatialIndex = buildAdmin1SpatialIndex(provinces);
+  const out: Admin1ProvinceShape[] = [];
+
+  // Query viewport centered strictly on Turkey
+  queryAdmin1InViewport(
+    spatialIndex,
+    turkeyProv.centerX - 120,
+    turkeyProv.centerY - 80,
+    turkeyProv.centerX + 120,
+    turkeyProv.centerY + 80,
+    out
+  );
+
+  // Must return ONLY Ankara once (deduplicated across multiple grid cells) and skip USA + Australia
+  assert.equal(out.length, 1);
+  assert.equal(out[0].id, 'tr-ank');
+
+  // Verify O(1)-cell hit-test resolves Turkey province and returns null in mid-ocean
+  const hit = pickAdmin1Province(turkeyProv.centerX, turkeyProv.centerY, provinces, spatialIndex);
+  assert.equal(hit?.id, 'tr-ank');
+  const [oceanX, oceanY] = lonLatToWorld(-140, -10);
+  assert.equal(pickAdmin1Province(oceanX, oceanY, provinces, spatialIndex), null);
+});
+
+test('In-memory image cache stores loaded status without duplicate entries', () => {
+  resetImageCacheForTests();
+  const sampleUrl = 'https://upload.wikimedia.org/wikipedia/commons/sample-crest.png';
+  assert.equal(isImageCachedLoaded(sampleUrl), false);
+
+  markImageStatus(sampleUrl, 'loaded');
+  assert.equal(isImageCachedLoaded(sampleUrl), true);
+
+  const stats = getImageCacheStats();
+  assert.equal(stats.loadedUrls, 1);
+  assert.equal(stats.urlEntries, 1);
+
+  resetImageCacheForTests();
+  assert.equal(isImageCachedLoaded(sampleUrl), false);
+});
+
+test('Global Official Emblem Registry covers PSIA (Japan), major agencies, state coats of arms, ministries, and parties', () => {
+  // Japan MUST be PSIA
+  const jpnAgency = getAgencyProfile('JPN', 'Japonya');
+  assert.equal(jpnAgency.agencyShort, 'PSIA');
+  assert.ok(jpnAgency.agencyFull.includes('Kamu Güvenliği İstihbarat Ajansı'));
+
+  const jpnEmblem = getIntelligenceEmblem('JPN', 'Japonya');
+  assert.equal(jpnEmblem.shortCode, 'PSIA');
+  assert.equal(jpnEmblem.motif, 'psia');
+
+  // Major world agencies
+  assert.equal(getIntelligenceEmblem('TUR', 'Türkiye').shortCode, 'MİT');
+  assert.equal(getIntelligenceEmblem('USA', 'ABD').shortCode, 'CIA');
+  assert.equal(getIntelligenceEmblem('RUS', 'Rusya').shortCode, 'SVR / FSB');
+  assert.equal(getIntelligenceEmblem('ISR', 'İsrail').shortCode, 'MOSSAD');
+  assert.equal(getIntelligenceEmblem('IND', 'Hindistan').shortCode, 'R&AW');
+  assert.equal(getIntelligenceEmblem('KOR', 'Güney Kore').shortCode, 'NIS');
+
+  // State coats of arms, defense, parliament, ministries, and party emblems (both major and arbitrary countries)
+  const turCoa = getStateCoatOfArms('TUR', 'Türkiye');
+  assert.ok(turCoa.imageUrl && turCoa.imageUrl.includes('wikimedia.org'));
+
+  const minorCoa = getStateCoatOfArms('PER', 'Peru');
+  assert.equal(minorCoa.shortCode, 'PER');
+  assert.ok(minorCoa.motif.startsWith('crest_'));
+
+  assert.equal(getDefenseEmblem('TUR').shortCode, 'TSK');
+  assert.equal(getParliamentEmblem('TUR').shortCode, 'TBMM');
+  assert.equal(getMinistryEmblem('treasury', 'TUR').shortCode, 'HMB');
+  assert.equal(getPartyEmblem('AK Parti').shortCode, 'AKP');
+  assert.equal(getPartyEmblem('CHP').shortCode, 'CHP');
+  assert.equal(getPartyEmblem('Yeni Ufuklar Reform Hareketi').shortCode, 'YUR');
+});
+
+
 
 
 

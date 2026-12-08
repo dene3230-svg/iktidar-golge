@@ -1,28 +1,19 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
-  Briefcase,
   Building2,
-  Coins,
-  Cpu,
   Flame,
-  Globe2,
-  GraduationCap,
-  HeartPulse,
-  Scale,
   Shield,
-  ShieldAlert,
-  Swords,
-  Train,
   Users,
   X,
-  Zap,
 } from 'lucide-react';
+import { getMinistryEmblem, getStateCoatOfArms } from '../game/emblemRegistry';
 import {
   getInitialMinistryBudgets,
   getInitialMinistryLevels,
   getMinisterDisplayName,
   MINISTRY_DEPARTMENTS,
 } from '../game/governanceData';
+import { OfficialEmblem } from './OfficialEmblem';
 import type {
   CampaignState,
   MinistryActionDef,
@@ -35,19 +26,6 @@ interface MinistriesCommandPanelProps {
   onUpdateBudget: (ministryId: MinistryId, budget: number) => void;
   onClose: () => void;
 }
-
-const MINISTRY_ICONS: Record<MinistryId, React.ElementType> = {
-  interior: ShieldAlert,
-  defense: Swords,
-  treasury: Coins,
-  foreign: Globe2,
-  justice: Scale,
-  education: GraduationCap,
-  health: HeartPulse,
-  industry: Cpu,
-  energy: Zap,
-  transport: Train,
-};
 
 const TAG_STYLES: Record<MinistryActionDef['tag'], string> = {
   Operasyon: 'border-rose-500/45 bg-rose-950/70 text-rose-200',
@@ -76,7 +54,7 @@ function getActionEffectBadges(action: MinistryActionDef): string[] {
   return out.slice(0, 4);
 }
 
-export const MinistriesCommandPanel: React.FC<MinistriesCommandPanelProps> = ({
+export const MinistriesCommandPanel: React.FC<MinistriesCommandPanelProps> = React.memo(({
   campaign,
   onExecuteAction,
   onUpdateBudget,
@@ -84,6 +62,11 @@ export const MinistriesCommandPanel: React.FC<MinistriesCommandPanelProps> = ({
 }) => {
   const [selectedId, setSelectedId] = useState<MinistryId>('interior');
   const player = campaign.countries[campaign.playerCountryId];
+  const stateCoatOfArms = useMemo(
+    () => (player ? getStateCoatOfArms(player) : null),
+    [player]
+  );
+
   if (!player) return null;
 
   const budgets = campaign.ministryBudgets ?? getInitialMinistryBudgets();
@@ -92,7 +75,7 @@ export const MinistriesCommandPanel: React.FC<MinistriesCommandPanelProps> = ({
 
   const activeDept =
     MINISTRY_DEPARTMENTS.find((d) => d.id === selectedId) ?? MINISTRY_DEPARTMENTS[0];
-  const ActiveIcon = MINISTRY_ICONS[activeDept.id];
+  const activeMinistryEmblem = getMinistryEmblem(activeDept.id, player.id);
   const ministerName = getMinisterDisplayName(activeDept, player.id);
   const currentBudget = budgets[activeDept.id] ?? 60;
   const currentLevel = levels[activeDept.id] ?? 1;
@@ -106,12 +89,12 @@ export const MinistriesCommandPanel: React.FC<MinistriesCommandPanelProps> = ({
       {/* HEADER */}
       <div className="warroom-topbar flex items-center justify-between gap-2 px-3.5 py-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[5px] border border-[#38BDF8]/45 bg-slate-900/90 text-[#38BDF8]">
-            <Briefcase className="h-4.5 w-4.5" />
-          </div>
+          {stateCoatOfArms && (
+            <OfficialEmblem spec={stateCoatOfArms} size={36} shape="circle" />
+          )}
           <div className="min-w-0">
             <h2 className="truncate font-display text-sm font-bold text-slate-50">
-              Bakanlıklar Yönetim Merkezi
+              {player.name} · Bakanlıklar Yönetim Merkezi
             </h2>
             <p className="truncate text-[10px] text-slate-400">
               10 Kabine Bakanlığı · Operasyonlar, Alımlar, Personel ve Projeler
@@ -136,25 +119,27 @@ export const MinistriesCommandPanel: React.FC<MinistriesCommandPanelProps> = ({
           className="w-[154px] sm:w-[172px] shrink-0 overflow-y-auto custom-scroll border-r border-slate-500/20 bg-[#0B111E]/90 p-1.5 space-y-1"
         >
           {MINISTRY_DEPARTMENTS.map((dept) => {
-            const Icon = MINISTRY_ICONS[dept.id];
             const isSelected = dept.id === activeDept.id;
             const lvl = levels[dept.id] ?? 1;
+            const deptEmblem = getMinistryEmblem(dept.id, player.id);
             return (
               <button
                 key={dept.id}
                 type="button"
                 data-testid={`ministry-dept-${dept.id}`}
                 onClick={() => setSelectedId(dept.id)}
-                className={`w-full flex items-center justify-between gap-1.5 rounded-[5px] border px-2 py-2 text-left transition-colors cursor-pointer ${
+                className={`w-full flex items-center justify-between gap-1.5 rounded-[5px] border px-2 py-1.5 text-left transition-colors cursor-pointer ${
                   isSelected
                     ? 'border-[#38BDF8] bg-sky-950/80 text-white shadow-[0_0_12px_rgba(56,189,248,0.18)]'
                     : 'border-slate-700/40 bg-slate-900/60 text-slate-300 hover:border-slate-500 hover:text-white'
                 }`}
               >
                 <span className="flex items-center gap-1.5 min-w-0">
-                  <Icon
-                    className="h-3.5 w-3.5 shrink-0"
-                    style={{ color: isSelected ? '#38BDF8' : dept.accentColor }}
+                  <OfficialEmblem
+                    spec={deptEmblem}
+                    size={22}
+                    shape="circle"
+                    showShortCode={false}
                   />
                   <span className="truncate text-[11px] font-semibold">{dept.shortName}</span>
                 </span>
@@ -172,12 +157,7 @@ export const MinistriesCommandPanel: React.FC<MinistriesCommandPanelProps> = ({
           <div className="rounded-[6px] border border-slate-500/25 bg-[#0B111E]/90 p-3">
             <div className="flex items-start justify-between gap-2">
               <div className="flex items-center gap-2.5 min-w-0">
-                <div
-                  className="flex h-10 w-10 shrink-0 items-center justify-center rounded-[6px] border border-slate-500/35 bg-slate-900"
-                  style={{ color: activeDept.accentColor }}
-                >
-                  <ActiveIcon className="h-5 w-5" />
-                </div>
+                <OfficialEmblem spec={activeMinistryEmblem} size={42} shape="circle" />
                 <div className="min-w-0">
                   <h3 className="truncate font-display text-sm font-bold text-white">
                     {activeDept.name}
@@ -337,4 +317,6 @@ export const MinistriesCommandPanel: React.FC<MinistriesCommandPanelProps> = ({
       </div>
     </aside>
   );
-};
+});
+
+MinistriesCommandPanel.displayName = 'MinistriesCommandPanel';

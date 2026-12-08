@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   Ban,
   Coins,
@@ -14,8 +14,12 @@ import {
   Swords,
   X,
 } from 'lucide-react';
+import { getPartyEmblem, getStateCoatOfArms } from '../game/emblemRegistry';
+import { getAgencyProfile } from '../game/intelligenceData';
+import { AgencyEmblem } from './AgencyEmblem';
 import { CountryFlag } from './CountryFlag';
 import { LeaderPortrait } from './LeaderPortrait';
+import { OfficialEmblem } from './OfficialEmblem';
 import type {
   ArmyUnit,
   CityData,
@@ -36,6 +40,7 @@ interface ForeignCountryPanelProps {
   covertOperations: CovertOperationDef[];
   onDiplomaticAction: (targetCountryId: string, action: DiplomaticActionType) => void;
   onExecuteCovertOp: (op: CovertOperationDef, targetCountryId: string) => void;
+  onOpenIntelHQ?: (targetCountryId: string) => void;
   onOrderMarchHere?: () => void;
   onClose: () => void;
 }
@@ -58,7 +63,7 @@ const STATUS_META: Record<DiplomaticStatus, { label: string; cls: string }> = {
   war: { label: 'SAVAŞ HALİNDE', cls: 'border-rose-500/75 bg-rose-950/85 text-rose-200' },
 };
 
-export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = ({
+export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = React.memo(({
   country,
   clickedProvince,
   relation,
@@ -68,12 +73,19 @@ export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = ({
   covertOperations,
   onDiplomaticAction,
   onExecuteCovertOp,
+  onOpenIntelHQ,
   onOrderMarchHere,
   onClose,
 }) => {
   const [showCovertMenu, setShowCovertMenu] = useState(false);
 
   const statusMeta = STATUS_META[relation.status];
+  const targetAgency = useMemo(() => getAgencyProfile(country), [country]);
+  const coatOfArms = useMemo(() => getStateCoatOfArms(country), [country]);
+  const rulingPartyEmblem = useMemo(
+    () => getPartyEmblem(country.rulingParty, country.color),
+    [country.rulingParty, country.color]
+  );
   const intelCoverage = relation.intelNetworkLevel ?? 0;
   const totalForeignStrength = foreignArmies.reduce((sum, a) => sum + a.strength, 0);
   const canDeclareWar =
@@ -90,7 +102,8 @@ export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = ({
     >
       {/* TOP BAR */}
       <div className="warroom-topbar flex items-center justify-between gap-2 px-3.5 py-2.5">
-        <div className="flex items-center gap-2.5 min-w-0">
+        <div className="flex items-center gap-2 min-w-0">
+          <OfficialEmblem spec={coatOfArms} size={32} shape="circle" />
           <CountryFlag
             iso2={country.iso2}
             title={country.name}
@@ -166,9 +179,17 @@ export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = ({
           </div>
 
           <div className="flex flex-col justify-between gap-2 min-w-0">
-            <div>
-              <div className="text-[9.5px] uppercase tracking-wider text-slate-400">İktidar Partisi</div>
-              <div className="truncate text-xs font-bold text-slate-50">{country.rulingParty}</div>
+            <div className="flex items-center gap-2 min-w-0">
+              <OfficialEmblem
+                spec={rulingPartyEmblem}
+                size={26}
+                shape="circle"
+                showShortCode={false}
+              />
+              <div className="min-w-0">
+                <div className="text-[9px] uppercase tracking-wider text-slate-400">İktidar Partisi</div>
+                <div className="truncate text-xs font-bold text-slate-50">{country.rulingParty}</div>
+              </div>
             </div>
 
             {/* 4 Strategic Intelligence Estimates */}
@@ -192,20 +213,26 @@ export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = ({
               </div>
             </div>
 
-            {/* Foreign Spy Network Coverage */}
-            <div className="rounded-[4px] border border-slate-700/50 bg-slate-900/75 px-2 py-1">
-              <div className="flex items-center justify-between text-[9.5px]">
-                <span className="flex items-center gap-1 text-slate-300">
-                  <Radar className="h-3 w-3 text-[#38BDF8]" />
-                  İstihbarat Ağı
-                </span>
-                <span className="font-mono-num font-bold text-[#38BDF8]">%{intelCoverage}</span>
-              </div>
-              <div className="mt-1 h-1 w-full rounded-full bg-slate-800 overflow-hidden">
-                <div
-                  className="h-full bg-[#38BDF8] transition-all"
-                  style={{ width: `${intelCoverage}%` }}
-                />
+            {/* Foreign Spy Network Coverage & Target Agency Official Logo */}
+            <div className="flex items-center gap-2 rounded-[4px] border border-slate-700/50 bg-slate-900/75 px-2 py-1.5">
+              <AgencyEmblem profile={targetAgency} size={30} />
+              <div className="flex-1 min-w-0 space-y-1">
+                <div className="flex items-center justify-between text-[9.5px]">
+                  <span className="flex items-center gap-1 text-slate-300 truncate">
+                    <Radar className="h-3 w-3 shrink-0 text-[#38BDF8]" />
+                    {targetAgency.agencyShort}
+                  </span>
+                  <span className="font-mono-num font-bold text-[#38BDF8]">%{intelCoverage}</span>
+                </div>
+                <div className="h-1 w-full rounded-full bg-slate-800 overflow-hidden">
+                  <div
+                    className="h-full bg-[#38BDF8] transition-all"
+                    style={{ width: `${intelCoverage}%` }}
+                  />
+                </div>
+                <div className="truncate text-[8.5px] text-amber-300/90">
+                  Şef: {targetAgency.chiefName}
+                </div>
               </div>
             </div>
           </div>
@@ -255,6 +282,15 @@ export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = ({
             <div className="mt-2 flex items-center gap-1.5 rounded-[4px] border border-rose-500/55 bg-rose-950/60 px-2 py-1 text-[10.5px] font-semibold text-rose-200">
               <Flame className="h-3.5 w-3.5 text-rose-400 shrink-0" />
               <span>Casus Belli Hazır: {relation.casusBelliReason ?? 'Savaş Gerekçesi Aktif'}</span>
+            </div>
+          )}
+
+          {relation.enemyCasusBelliAgainstPlayer && relation.status !== 'war' && (
+            <div className="mt-1.5 flex items-center gap-1.5 rounded-[4px] border border-amber-500/60 bg-amber-950/65 px-2 py-1 text-[10px] font-semibold text-amber-200">
+              <Flame className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+              <span>
+                Hedefin Bize Karşı CB Gerekçesi: {relation.enemyCasusBelliReason ?? 'İfşa Olan Operasyon'}
+              </span>
             </div>
           )}
         </div>
@@ -412,9 +448,21 @@ export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = ({
                   }`}
                 >
                   <Eye className="h-3.5 w-3.5 text-rose-400" />
-                  <span>Gizli Operasyon</span>
+                  <span>Hızlı Operasyon</span>
                 </button>
               </div>
+
+              {onOpenIntelHQ && (
+                <button
+                  type="button"
+                  data-testid="foreign-open-intel-hq"
+                  onClick={() => onOpenIntelHQ(country.id)}
+                  className="flex w-full items-center justify-center gap-1.5 rounded-[5px] border border-[#EAB308]/55 bg-amber-950/60 px-2.5 py-2 text-[11px] font-bold text-[#FDE047] hover:bg-amber-900/75 cursor-pointer transition-colors"
+                >
+                  <Eye className="h-3.5 w-3.5 text-[#EAB308]" />
+                  <span>İstihbarat Dosyası, Gizli Parti & Darbe Karargahı</span>
+                </button>
+              )}
 
               {showCovertMenu && (
                 <div className="space-y-1.5 rounded-[5px] border border-rose-500/30 bg-slate-950/85 p-2">
@@ -451,4 +499,6 @@ export const ForeignCountryPanel: React.FC<ForeignCountryPanelProps> = ({
       </div>
     </aside>
   );
-};
+});
+
+ForeignCountryPanel.displayName = 'ForeignCountryPanel';

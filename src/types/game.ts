@@ -1,6 +1,6 @@
 export type MapLayerMode = 'political' | 'stability' | 'shadow' | 'economy';
 
-export type AppScreenState = 'boot' | 'title' | 'playing' | 'paused' | 'gameover';
+export type AppScreenState = 'boot' | 'title' | 'playing' | 'paused';
 
 export type MinistryTab =
   | null
@@ -59,6 +59,10 @@ export interface CountryData {
   leaderName: string;
   leaderTitle: string;
   leaderImageUrl?: string;
+  intelligenceAgency?: string;
+  intelligenceAgencyShort?: string;
+  intelligenceChief?: string;
+  intelligenceChiefTitle?: string;
   nextElectionDate?: string;
   rulingParty: string;
   oppositionParties: string[];
@@ -301,7 +305,90 @@ export interface DiplomaticRelation {
   status: DiplomaticStatus;
   casusBelli?: boolean;
   casusBelliReason?: string;
+  enemyCasusBelliAgainstPlayer?: boolean;
+  enemyCasusBelliReason?: string;
   intelNetworkLevel?: number; // 0..100 foreign spy network coverage
+}
+
+export type IntelDirectorateId = 'cyber' | 'foreign_ops' | 'counterintel' | 'field_agents';
+
+export interface IntelDirectorateState {
+  id: IntelDirectorateId;
+  level: number; // 1..5
+  budget: number; // 0..100
+}
+
+export type ProxyPartyIdeology =
+  | 'nationalist'
+  | 'reformist'
+  | 'populist'
+  | 'regionalist';
+
+export interface CovertProxyParty {
+  id: string;
+  targetCountryId: string;
+  name: string;
+  ideology: ProxyPartyIdeology;
+  voteShare: number; // 1..65 %
+  monthlyFunding: number; // 0 | 25 | 55 | 95 Gold/month
+  foundedTurn: number;
+  exposed: boolean;
+}
+
+export type SpyOperationType =
+  | 'coup'
+  | 'assassination'
+  | 'blackmail'
+  | 'sabotage'
+  | 'media_disinfo';
+
+export type AssassinationTargetRole =
+  | 'chief_of_staff'
+  | 'intel_chief'
+  | 'defense_minister'
+  | 'head_of_state';
+
+export interface TargetIntelNetwork {
+  countryId: string;
+  infiltration: number; // 0..100
+  assignedAgents: number; // 0..4
+  activeMediaCampaign: boolean;
+  doubleAgentBonus: number; // 0..20 exposure reduction from turned enemy moles
+  puppetAligned?: boolean;
+  lastScandalTurn?: number;
+}
+
+export interface ForeignSpyThreat {
+  id: string;
+  originCountryId: string;
+  agencyShort: string;
+  agencyFull: string;
+  codename: string;
+  targetSector: 'Genelkurmay' | 'Dışişleri' | 'Savunma Sanayii' | 'Enerji Altyapısı' | 'Medya & Siyaset';
+  infiltrationProgress: number; // 10..100
+  detected: boolean;
+  status: 'active' | 'captured' | 'double_agent' | 'expelled';
+  discoveredTurn?: number;
+}
+
+export interface DiplomaticScandalRecord {
+  id: string;
+  turn: number;
+  dateLabel: string;
+  targetCountryId: string;
+  targetCountryName: string;
+  agencyShort: string;
+  operationLabel: string;
+  consequences: string;
+}
+
+export interface IntelligenceAgencyState {
+  directorates: Record<IntelDirectorateId, IntelDirectorateState>;
+  networks: Record<string, TargetIntelNetwork>;
+  proxyParties: Record<string, CovertProxyParty>; // keyed by targetCountryId
+  foreignThreats: ForeignSpyThreat[];
+  scandals: DiplomaticScandalRecord[];
+  counterSweepCooldownTurn: number;
 }
 
 export interface EventChoiceEffects {
@@ -584,6 +671,7 @@ export interface CampaignState {
   ministryBudgets: Record<MinistryId, number>;
   ministryLevels: Record<MinistryId, number>;
   completedMinistryActions: Record<string, number>;
+  intelligence: IntelligenceAgencyState;
   resolvedEventIds: string[];
   activeEvent: CrisisEvent | null;
   pendingEvents: CrisisEvent[];

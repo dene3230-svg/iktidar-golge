@@ -34,7 +34,9 @@ import {
   computeCompositionStats,
   formatPersonnel,
 } from '../game/militaryData';
+import { getDefenseEmblem, getStateCoatOfArms } from '../game/emblemRegistry';
 import { CommanderPortrait } from './CommanderPortrait';
+import { OfficialEmblem } from './OfficialEmblem';
 import type {
   ArmyEchelon,
   ArmyOrderType,
@@ -82,7 +84,7 @@ const RANK_FILTER_OPTIONS: { id: 'all' | CommanderRank; label: string }[] = [
   { id: 'brigadier', label: 'Tuğgeneral' },
 ];
 
-export const GeneralStaffPanel: React.FC<GeneralStaffPanelProps> = ({
+export const GeneralStaffPanel: React.FC<GeneralStaffPanelProps> = React.memo(({
   campaign,
   selectedProvinceId,
   selectedArmyId,
@@ -507,9 +509,21 @@ export const GeneralStaffPanel: React.FC<GeneralStaffPanelProps> = ({
       {/* HEADER BAR */}
       <div className="warroom-topbar flex items-center justify-between gap-2 px-3.5 py-2.5">
         <div className="flex items-center gap-2.5 min-w-0">
-          <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[5px] border border-[#EAB308]/55 bg-amber-950/60 text-[#EAB308]">
-            <Swords className="h-4.5 w-4.5" />
-          </div>
+          {player ? (
+            <div className="flex items-center gap-1.5 shrink-0">
+              <OfficialEmblem spec={getDefenseEmblem(player)} size={38} shape="circle" />
+              <OfficialEmblem
+                spec={getStateCoatOfArms(player)}
+                size={26}
+                shape="circle"
+                showShortCode={false}
+              />
+            </div>
+          ) : (
+            <div className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[5px] border border-[#EAB308]/55 bg-amber-950/60 text-[#EAB308]">
+              <Swords className="h-4.5 w-4.5" />
+            </div>
+          )}
           <div className="min-w-0 leading-tight">
             <h2 className="truncate font-display text-xs font-bold tracking-[0.12em] uppercase text-white">
               GENELKURMAY BAŞKANLIĞI · ORDU KARARGAHI
@@ -1224,4 +1238,7 @@ export const GeneralStaffPanel: React.FC<GeneralStaffPanelProps> = ({
       </div>
     </aside>
   );
-};
+});
+
+GeneralStaffPanel.displayName = 'GeneralStaffPanel';
+

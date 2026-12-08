@@ -1,7 +1,14 @@
-import React, { useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import { Activity, Coins, Eye, Globe2, Landmark, Shield, Swords, X } from 'lucide-react';
+import {
+  getIntelligenceEmblem,
+  getPartyEmblem,
+  getStateCoatOfArms,
+} from '../game/emblemRegistry';
+import { getAgencyProfile } from '../game/intelligenceData';
 import { CountryFlag } from './CountryFlag';
 import { LeaderPortrait } from './LeaderPortrait';
+import { OfficialEmblem } from './OfficialEmblem';
 import type { CountryData } from '../types/game';
 
 interface NewGameModalProps {
@@ -11,17 +18,7 @@ interface NewGameModalProps {
   onClose: () => void;
 }
 
-function getPartyMonogram(partyName: string): string {
-  const words = partyName
-    .replace(/[()]/g, '')
-    .split(/[\s/]+/)
-    .filter((w) => w.length > 1);
-  if (words.length === 0) return 'PT';
-  if (words.length === 1) return words[0].slice(0, 3).toUpperCase();
-  return `${words[0][0]}${words[1][0]}`.toUpperCase();
-}
-
-export const NewGameModal: React.FC<NewGameModalProps> = ({
+export const NewGameModal: React.FC<NewGameModalProps> = React.memo(({
   countries,
   defaultCountryId,
   onStart,
@@ -30,6 +27,22 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
   const [selectedId, setSelectedId] = useState<string>(defaultCountryId);
   const selected = countries.find((c) => c.id === selectedId) ?? countries[0];
   const primaryPartyColor = selected?.partyShares?.[0]?.color ?? selected?.color ?? '#38BDF8';
+  const selectedCoatOfArms = useMemo(
+    () => (selected ? getStateCoatOfArms(selected) : null),
+    [selected]
+  );
+  const selectedPartyEmblem = useMemo(
+    () => (selected ? getPartyEmblem(selected.rulingParty, primaryPartyColor) : null),
+    [selected, primaryPartyColor]
+  );
+  const selectedAgencyProfile = useMemo(
+    () => (selected ? getAgencyProfile(selected) : null),
+    [selected]
+  );
+  const selectedAgencyEmblem = useMemo(
+    () => (selected ? getIntelligenceEmblem(selected) : null),
+    [selected]
+  );
 
   return (
     <div
@@ -137,7 +150,7 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
                   </div>
 
                   <div className="min-w-0 flex-1 space-y-2.5">
-                    <div className="flex items-start justify-between gap-3">
+                    <div className="flex items-start justify-between gap-2.5">
                       <div className="min-w-0">
                         <p className="text-[11px] uppercase tracking-wider text-slate-400">
                           {selected.region} · {selected.regimeType}
@@ -149,36 +162,64 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
                           {selected.leaderTitle}: {selected.leaderName}
                         </p>
                       </div>
-                      <CountryFlag
-                        iso2={selected.iso2}
-                        title={selected.name}
-                        className="h-[44px] w-[68px] shrink-0 rounded-[4px] border border-slate-400/35 shadow-md"
-                      />
+                      <div className="flex items-center gap-2 shrink-0">
+                        {selectedCoatOfArms && (
+                          <OfficialEmblem
+                            spec={selectedCoatOfArms}
+                            size={44}
+                            shape="circle"
+                          />
+                        )}
+                        <CountryFlag
+                          iso2={selected.iso2}
+                          title={selected.name}
+                          className="h-[44px] w-[66px] shrink-0 rounded-[4px] border border-slate-400/35 shadow-md"
+                        />
+                      </div>
                     </div>
 
-                    <div className="hoi-section-bar flex items-center gap-2.5 rounded-[5px] px-2.5 py-2">
-                      <div
-                        className="flex h-9 w-9 shrink-0 items-center justify-center rounded-full border-2 border-[#38BDF8]/55 shadow-md"
-                        style={{
-                          background: `radial-gradient(circle at 35% 30%, ${primaryPartyColor}, #0B111E 92%)`,
-                        }}
-                        aria-hidden="true"
-                      >
-                        <span className="font-display text-[11px] font-bold tracking-tight text-white">
-                          {getPartyMonogram(selected.rulingParty)}
-                        </span>
-                      </div>
-                      <div className="min-w-0 flex-1 leading-tight">
-                        <div className="text-[9.5px] uppercase tracking-wider text-slate-400">
-                          İktidar Partisi & İdeoloji
-                        </div>
-                        <div className="truncate text-xs font-bold text-white">
-                          {selected.rulingParty}
-                        </div>
-                        <div className="truncate text-[10px] text-slate-300">
-                          {selected.ideology} · Seçim: {selected.nextElectionDate ?? '2028'}
+                    <div className="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                      <div className="hoi-section-bar flex items-center gap-2 rounded-[5px] px-2.5 py-2">
+                        {selectedPartyEmblem && (
+                          <OfficialEmblem
+                            spec={selectedPartyEmblem}
+                            size={34}
+                            shape="circle"
+                          />
+                        )}
+                        <div className="min-w-0 flex-1 leading-tight">
+                          <div className="text-[9px] uppercase tracking-wider text-slate-400">
+                            İktidar Partisi
+                          </div>
+                          <div className="truncate text-[11.5px] font-bold text-white">
+                            {selected.rulingParty}
+                          </div>
+                          <div className="truncate text-[9.5px] text-slate-300">
+                            {selected.ideology} · {selected.nextElectionDate ?? '2028'}
+                          </div>
                         </div>
                       </div>
+
+                      {selectedAgencyProfile && selectedAgencyEmblem && (
+                        <div className="hoi-section-bar flex items-center gap-2 rounded-[5px] px-2.5 py-2">
+                          <OfficialEmblem
+                            spec={selectedAgencyEmblem}
+                            size={34}
+                            shape="circle"
+                          />
+                          <div className="min-w-0 flex-1 leading-tight">
+                            <div className="text-[9px] uppercase tracking-wider text-slate-400">
+                              İstihbarat Teşkilatı
+                            </div>
+                            <div className="truncate text-[11.5px] font-bold text-[#FDE047]">
+                              {selectedAgencyProfile.agencyShort}
+                            </div>
+                            <div className="truncate text-[9.5px] text-slate-300">
+                              {selectedAgencyProfile.chiefName}
+                            </div>
+                          </div>
+                        </div>
+                      )}
                     </div>
                   </div>
                 </div>
@@ -308,4 +349,6 @@ export const NewGameModal: React.FC<NewGameModalProps> = ({
       </div>
     </div>
   );
-};
+});
+
+NewGameModal.displayName = 'NewGameModal';

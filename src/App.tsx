@@ -7,6 +7,7 @@ import { EventModal } from './components/EventModal';
 import { ForeignCountryPanel } from './components/ForeignCountryPanel';
 import { GameHUD } from './components/GameHUD';
 import { GeneralStaffPanel } from './components/GeneralStaffPanel';
+import { IntelligenceAgencyPanel } from './components/IntelligenceAgencyPanel';
 import { MainMenu } from './components/MainMenu';
 import { MinistriesCommandPanel } from './components/MinistriesCommandPanel';
 import { MinistryPanel } from './components/MinistryPanel';
@@ -29,21 +30,27 @@ import {
   createInitialCommanders,
   createInitialDivisionTemplates,
 } from './game/militaryData';
+import { createInitialIntelligenceState } from './game/intelligenceData';
 import {
   advanceSimulationStep,
   applyDiplomaticAction,
   applyEventChoice,
   applyLobbyDeal,
   assignCommanderToUnit,
+  boostInfiltrationNetwork,
   constructBuildingInProvince,
+  createCovertProxyParty,
   createInitialCampaign,
   deleteBattlePlan,
+  deployIntelAgent,
   dismissActiveEvent,
   enactGovernanceLaw,
   executeBattlePlan,
   executeCovertOperation,
   executeMinistryAction,
+  fundCovertProxyParty,
   isEnemyArmyRevealedByRadar,
+  launchSpyOperation,
   materializeAdmin1Province,
   mergeArmyUnits,
   openPendingEvent,
@@ -52,6 +59,8 @@ import {
   reassignArmyParent,
   recruitArmyUnit,
   recruitFromTemplate,
+  resolveForeignSpyThreat,
+  runCounterIntelSweep,
   saveDivisionTemplate,
   setArmyOrder,
   setNationalFocus,
@@ -61,8 +70,10 @@ import {
   updateArmyComposition,
   updateCabinetMember,
   updateEconomyPolicy,
+  updateIntelDirectorateBudget,
   updateMinistryBudget,
   updatePoliticalPolicy,
+  upgradeIntelDirectorate,
   upsertBattlePlan,
 } from './game/simulation';
 import {
@@ -78,6 +89,7 @@ import { updateManager, type UpdateProgress } from './services/UpdateManager';
 import type {
   AppScreenState,
   ArmyOrderType,
+  AssassinationTargetRole,
   BuildingDef,
   CabinetState,
   CampaignState,
@@ -88,6 +100,7 @@ import type {
   EventChoice,
   GameSettings,
   GovernanceLawDef,
+  IntelDirectorateId,
   LiveDataBundle,
   LobbyDealType,
   MapLayerMode,
@@ -97,11 +110,17 @@ import type {
   MinistryTab,
   ParliamentVoteResult,
   PoliticalPolicies,
+  ProxyPartyIdeology,
   SaveSlotMeta,
   SelectionTarget,
+  SpyOperationType,
   UnitComposition,
   UnitTypeDef,
 } from './types/game';
+
+import { getIntelligenceEmblem, getStateCoatOfArms } from './game/emblemRegistry';
+import { warmImageBatch } from './services/imageCache';
+import type { BattlePlan } from './types/game';
 
 type ActiveOverlay =
   | null
@@ -113,6 +132,7 @@ type ActiveOverlay =
   | 'exit';
 
 const LAYER_ORDER: MapLayerMode[] = ['political', 'stability', 'shadow', 'economy'];
+const EMPTY_BATTLE_PLANS: BattlePlan[] = [];
 
 export default function App() {
   const [screen, setScreen] = useState<AppScreenState>('boot');
@@ -137,6 +157,7 @@ export default function App() {
     'hierarchy' | 'commanders' | 'designer' | 'plans'
   >('hierarchy');
   const [hqEditingUnitId, setHqEditingUnitId] = useState<string | null>(null);
+  const [intelTargetCountryId, setIntelTargetCountryId] = useState<string | null>(null);
   const [battlePlanDrawMode, setBattlePlanDrawMode] = useState<BattlePlanDrawMode | null>(null);
   const [isPoliticalOpen, setIsPoliticalOpen] = useState(false);
   const [layerMode, setLayerMode] = useState<MapLayerMode>('political');
@@ -149,6 +170,13 @@ export default function App() {
 
   const mapRef = useRef<WorldMapHandle | null>(null);
   const feedbackTimerRef = useRef<number | null>(null);
+  const campaignRef = useRef<CampaignState | null>(campaign);
+  campaignRef.current = campaign;
+  const selectedArmyIdRef = useRef<string | null>(selectedArmyId);
+  selectedArmyIdRef.current = selectedArmyId;
+  const battlePlanDrawModeRef = useRef<BattlePlanDrawMode | null>(battlePlanDrawMode);
+  battlePlanDrawModeRef.current = battlePlanDrawMode;
+  const prevRevealedSetRef = useRef<Set<string>>(new Set());
 
   const showToast = useCallback((msg: string) => {
     setActionFeedback(msg);
@@ -206,6 +234,7 @@ export default function App() {
       setActiveMinistry(null);
       setHqInitialSubTab('hierarchy');
       setHqEditingUnitId(null);
+      setIntelTargetCountryId(null);
       setBattlePlanDrawMode(null);
       setIsPoliticalOpen(false);
       setIsRunning(false);
@@ -259,6 +288,15 @@ export default function App() {
       });
       setBundle(result.bundle);
 
+      // Warm in-memory image cache for major countries' leader portraits, state arms, and agency logos
+      const warmUrls: Array<string | undefined> = [];
+      for (const c of result.bundle.countries.slice(0, 12)) {
+        warmUrls.push(c.leaderImageUrl);
+        warmUrls.push(getStateCoatOfArms(c).imageUrl);
+        warmUrls.push(getIntelligenceEmblem(c).imageUrl);
+      }
+      warmImageBatch(warmUrls);
+
       const params = new URLSearchParams(window.location.search);
       if (params.get('autostart') === '1') {
         const zParam = Number(params.get('zoom'));
@@ -282,27 +320,18 @@ export default function App() {
     runInitialSync();
   }, [runInitialSync]);
 
-  // Real-time simulation clock (ticks smoothly without ever auto-opening modals or auto-pausing)
+  // Real-time simulation clock (runs endlessly without ever auto-ending or auto-popping modals)
   useEffect(() => {
-    if (
-      screen !== 'playing' ||
-      !isRunning ||
-      !bundle ||
-      !campaign ||
-      campaign.outcome !== 'ongoing'
-    ) {
+    if (screen !== 'playing' || !isRunning || !bundle || !campaign) {
       return;
     }
 
     const intervalMs = simSpeed === 3 ? 420 : simSpeed === 2 ? 780 : 1250;
     const id = window.setInterval(() => {
       setCampaign((prev) => {
-        if (!prev || prev.outcome !== 'ongoing') return prev;
+        if (!prev) return prev;
         const next = advanceSimulationStep(prev, bundle.events, bundle.config, 5);
-        if (next.outcome !== 'ongoing') {
-          setIsRunning(false);
-          setScreen('gameover');
-        } else if (next.pendingEvents.length > prev.pendingEvents.length) {
+        if (next.pendingEvents.length > prev.pendingEvents.length) {
           soundEngine.playCrisisAlert();
         }
         return next;
@@ -310,7 +339,7 @@ export default function App() {
     }, intervalMs);
 
     return () => window.clearInterval(id);
-  }, [screen, isRunning, simSpeed, bundle, campaign?.outcome]);
+  }, [screen, isRunning, simSpeed, bundle, campaign !== null]);
 
   // Keyboard shortcuts
   useEffect(() => {
@@ -461,8 +490,9 @@ export default function App() {
 
   const handleOrderArmyMove = useCallback(
     (armyId: string, targetProvinceId: string) => {
-      if (!campaign) return;
-      const res = orderArmyMove(campaign, armyId, targetProvinceId);
+      const current = campaignRef.current;
+      if (!current) return;
+      const res = orderArmyMove(current, armyId, targetProvinceId);
       showToast(res.message);
       if (res.ok) {
         soundEngine.playTurnAdvance();
@@ -472,13 +502,14 @@ export default function App() {
         if (city) emitPulse(city.lon, city.lat, '#EAB308');
       }
     },
-    [campaign, emitPulse, showToast]
+    [emitPulse, showToast]
   );
 
   const handleSelectAdmin1Province = useCallback(
     (prov: Admin1ProvinceShape, hasSelectedArmy: boolean) => {
-      if (!campaign) return;
-      const materialized = materializeAdmin1Province(campaign, {
+      const current = campaignRef.current;
+      if (!current) return;
+      const materialized = materializeAdmin1Province(current, {
         id: prov.id,
         name: prov.name,
         countryIso3: prov.countryIso3,
@@ -490,8 +521,9 @@ export default function App() {
         baseColor: resolveAdmin1BaseColor(prov.countryIso3),
       });
 
-      if (hasSelectedArmy && selectedArmyId) {
-        const moveRes = orderArmyMove(materialized.next, selectedArmyId, materialized.cityId);
+      const activeArmyId = selectedArmyIdRef.current;
+      if (hasSelectedArmy && activeArmyId) {
+        const moveRes = orderArmyMove(materialized.next, activeArmyId, materialized.cityId);
         showToast(moveRes.message);
         if (moveRes.ok) {
           soundEngine.playTurnAdvance();
@@ -508,7 +540,7 @@ export default function App() {
       setCampaign(materialized.next);
       handleSelectTarget({ type: 'city', id: materialized.cityId });
     },
-    [campaign, emitPulse, handleSelectTarget, selectedArmyId, showToast]
+    [emitPulse, handleSelectTarget, showToast]
   );
 
   const handleConstructBuilding = (provinceId: string, building: BuildingDef) => {
@@ -650,11 +682,6 @@ export default function App() {
     setCampaign(res.next);
     const target = res.next.countries[targetCountryId];
     if (target) emitPulse(target.labelPoint[0], target.labelPoint[1], '#e85b42');
-
-    if (res.next.outcome !== 'ongoing') {
-      setIsRunning(false);
-      setScreen('gameover');
-    }
   };
 
   const handleSelectEventChoice = (choice: EventChoice) => {
@@ -662,21 +689,18 @@ export default function App() {
     soundEngine.playClick();
     const next = applyEventChoice(campaign, choice, bundle.config);
     setCampaign(next);
-    if (next.outcome !== 'ongoing') {
-      setIsRunning(false);
-      setScreen('gameover');
-    }
   };
 
-  const handleOpenNotificationInbox = () => {
-    if (!campaign) return;
+  const handleOpenNotificationInbox = useCallback(() => {
+    const current = campaignRef.current;
+    if (!current) return;
     soundEngine.playClick();
-    if (campaign.pendingEvents.length === 0) {
+    if (current.pendingEvents.length === 0) {
       showToast('Bekleyen diplomatik bildirim veya acil kriz bulunmuyor.');
       return;
     }
-    setCampaign(openPendingEvent(campaign));
-  };
+    setCampaign(openPendingEvent(current));
+  }, [showToast]);
 
   const handleDismissEvent = () => {
     if (!campaign) return;
@@ -886,17 +910,18 @@ export default function App() {
 
   const applyBattlePlanProvincePick = useCallback(
     (workingCampaign: CampaignState, provinceId: string) => {
-      if (!battlePlanDrawMode) return;
+      const mode = battlePlanDrawModeRef.current;
+      if (!mode) return;
       const city = workingCampaign.cities[provinceId];
       if (!city) return;
 
-      if (battlePlanDrawMode.step === 'frontline') {
+      if (mode.step === 'frontline') {
         if (city.countryId !== workingCampaign.playerCountryId) {
           showToast('Cephe hattı yalnızca kendi topraklarınız üzerine çizilebilir.');
           setCampaign(workingCampaign);
           return;
         }
-        const next = upsertBattlePlan(workingCampaign, battlePlanDrawMode.armyId, {
+        const next = upsertBattlePlan(workingCampaign, mode.armyId, {
           frontlineProvinceId: provinceId,
         });
         soundEngine.playSelectRegion();
@@ -909,7 +934,7 @@ export default function App() {
           setCampaign(workingCampaign);
           return;
         }
-        const next = upsertBattlePlan(workingCampaign, battlePlanDrawMode.armyId, {
+        const next = upsertBattlePlan(workingCampaign, mode.armyId, {
           targetProvinceId: provinceId,
         });
         soundEngine.playTurnAdvance();
@@ -918,13 +943,14 @@ export default function App() {
         showToast(`${city.name} taarruz hedefi olarak savaş planına eklendi!`);
       }
     },
-    [battlePlanDrawMode, emitPulse, showToast]
+    [emitPulse, showToast]
   );
 
   const handleBattlePlanAdmin1Click = useCallback(
     (prov: Admin1ProvinceShape) => {
-      if (!campaign || !battlePlanDrawMode) return;
-      const materialized = materializeAdmin1Province(campaign, {
+      const current = campaignRef.current;
+      if (!current || !battlePlanDrawModeRef.current) return;
+      const materialized = materializeAdmin1Province(current, {
         id: prov.id,
         name: prov.name,
         countryIso3: prov.countryIso3,
@@ -937,15 +963,16 @@ export default function App() {
       });
       applyBattlePlanProvincePick(materialized.next, materialized.cityId);
     },
-    [applyBattlePlanProvincePick, battlePlanDrawMode, campaign]
+    [applyBattlePlanProvincePick]
   );
 
   const handleBattlePlanProvinceClick = useCallback(
     (provinceId: string) => {
-      if (!campaign || !battlePlanDrawMode) return;
-      applyBattlePlanProvincePick(campaign, provinceId);
+      const current = campaignRef.current;
+      if (!current || !battlePlanDrawModeRef.current) return;
+      applyBattlePlanProvincePick(current, provinceId);
     },
-    [applyBattlePlanProvincePick, battlePlanDrawMode, campaign]
+    [applyBattlePlanProvincePick]
   );
 
   const handleExecuteBattlePlan = (planId: string) => {
@@ -964,6 +991,120 @@ export default function App() {
     soundEngine.playClick();
     setCampaign(deleteBattlePlan(campaign, planId));
     showToast('Savaş planı iptal edildi.');
+  };
+
+  // ==================== INTELLIGENCE & SHADOW OPERATIONS HANDLERS ====================
+
+  const handleUpgradeIntelDirectorate = (dirId: IntelDirectorateId) => {
+    if (!campaign) return;
+    const res = upgradeIntelDirectorate(campaign, dirId);
+    showToast(res.message);
+    if (res.ok) {
+      soundEngine.playTurnAdvance();
+      setCampaign(res.next);
+    }
+  };
+
+  const handleUpdateIntelDirectorateBudget = (dirId: IntelDirectorateId, budget: number) => {
+    if (!campaign) return;
+    setCampaign(updateIntelDirectorateBudget(campaign, dirId, budget));
+  };
+
+  const handleDeployIntelAgent = (targetCountryId: string, delta: 1 | -1) => {
+    if (!campaign) return;
+    const res = deployIntelAgent(campaign, targetCountryId, delta);
+    showToast(res.message);
+    if (res.ok) {
+      soundEngine.playClick();
+      setCampaign(res.next);
+    }
+  };
+
+  const handleBoostInfiltration = (targetCountryId: string) => {
+    if (!campaign) return;
+    const res = boostInfiltrationNetwork(campaign, targetCountryId);
+    showToast(res.message);
+    if (res.ok) {
+      soundEngine.playCovertOp();
+      setCampaign(res.next);
+      const target = res.next.countries[targetCountryId];
+      if (target) emitPulse(target.labelPoint[0], target.labelPoint[1], '#38bdf8');
+    }
+  };
+
+  const handleCreateProxyParty = (
+    targetCountryId: string,
+    name: string,
+    ideology: ProxyPartyIdeology
+  ) => {
+    if (!campaign) return;
+    const res = createCovertProxyParty(campaign, targetCountryId, name, ideology);
+    showToast(res.message);
+    if (res.ok) {
+      soundEngine.playCovertOp();
+      setCampaign(res.next);
+      const target = res.next.countries[targetCountryId];
+      if (target) emitPulse(target.labelPoint[0], target.labelPoint[1], '#eab308');
+    }
+  };
+
+  const handleFundProxyParty = (
+    targetCountryId: string,
+    mode: 'burst' | 'monthly',
+    monthlyAmount?: 0 | 25 | 55 | 95
+  ) => {
+    if (!campaign) return;
+    const res = fundCovertProxyParty(campaign, targetCountryId, mode, monthlyAmount);
+    showToast(res.message);
+    if (res.ok) {
+      soundEngine.playClick();
+      setCampaign(res.next);
+    }
+  };
+
+  const handleLaunchSpyOperation = (
+    targetCountryId: string,
+    opType: SpyOperationType,
+    assassinationRole?: AssassinationTargetRole
+  ) => {
+    if (!campaign) return;
+    const res = launchSpyOperation(campaign, targetCountryId, opType, { assassinationRole });
+    showToast(res.message);
+    if (res.ok) {
+      if (res.exposed) {
+        soundEngine.playCrisisAlert();
+      } else {
+        soundEngine.playCovertOp();
+      }
+      setCampaign(res.next);
+      const target = res.next.countries[targetCountryId];
+      if (target) {
+        emitPulse(target.labelPoint[0], target.labelPoint[1], res.exposed ? '#ef4444' : '#eab308');
+      }
+    }
+  };
+
+  const handleRunCounterSweep = () => {
+    if (!campaign) return;
+    const res = runCounterIntelSweep(campaign);
+    showToast(res.message);
+    if (res.ok) {
+      soundEngine.playClick();
+      setCampaign(res.next);
+    }
+  };
+
+  const handleResolveSpyThreat = (
+    threatId: string,
+    action: 'interrogate' | 'turn_double' | 'expel'
+  ) => {
+    if (!campaign) return;
+    const res = resolveForeignSpyThreat(campaign, threatId, action);
+    showToast(res.message);
+    if (res.ok) {
+      soundEngine.playTurnAdvance();
+      setCampaign(res.next);
+    }
   };
 
   const handleSaveSlot = (slotId: number) => {
@@ -986,6 +1127,14 @@ export default function App() {
       divisionTemplates:
         record.campaign.divisionTemplates ?? createInitialDivisionTemplates(),
       battlePlans: record.campaign.battlePlans ?? [],
+      intelligence:
+        record.campaign.intelligence ??
+        createInitialIntelligenceState(
+          record.campaign.playerCountryId,
+          record.campaign.countries
+        ),
+      outcome: 'ongoing',
+      outcomeReason: null,
     };
     setCampaign(hydrated);
     setSelectedTarget(null);
@@ -1037,15 +1186,56 @@ export default function App() {
     [campaign?.cities]
   );
   const revealedEnemyArmyIds = useMemo(() => {
-    const set = new Set<string>();
-    if (!campaign) return set;
-    for (const army of campaign.armies) {
-      if (army.countryId !== campaign.playerCountryId && isEnemyArmyRevealedByRadar(campaign, army)) {
-        set.add(army.id);
+    const nextSet = new Set<string>();
+    const current = campaignRef.current;
+    if (current) {
+      for (const army of current.armies) {
+        if (army.countryId !== current.playerCountryId && isEnemyArmyRevealedByRadar(current, army)) {
+          nextSet.add(army.id);
+        }
       }
     }
-    return set;
-  }, [campaign]);
+    const prevSet = prevRevealedSetRef.current;
+    if (prevSet.size === nextSet.size) {
+      let identical = true;
+      for (const id of nextSet) {
+        if (!prevSet.has(id)) {
+          identical = false;
+          break;
+        }
+      }
+      if (identical) return prevSet;
+    }
+    prevRevealedSetRef.current = nextSet;
+    return nextSet;
+  }, [
+    campaign?.armies,
+    campaign?.cities,
+    campaign?.relations,
+    campaign?.intelligence?.networks,
+    campaign?.playerCountryId,
+  ]);
+
+  const handleCycleLayer = useCallback(() => {
+    soundEngine.playClick();
+    setLayerMode((prev) => LAYER_ORDER[(LAYER_ORDER.indexOf(prev) + 1) % LAYER_ORDER.length]);
+  }, []);
+  const handleZoomIn = useCallback(() => mapRef.current?.zoomBy(1.4), []);
+  const handleZoomOut = useCallback(() => mapRef.current?.zoomBy(0.72), []);
+  const handleTogglePlay = useCallback(() => {
+    soundEngine.playClick();
+    setIsRunning((prev) => !prev);
+  }, []);
+  const handleCycleSpeed = useCallback(() => {
+    soundEngine.playClick();
+    setSimSpeed((prev) => (prev === 1 ? 2 : prev === 2 ? 3 : 1));
+  }, []);
+  const handleOpenPause = useCallback(() => {
+    soundEngine.playClick();
+    setIsRunning(false);
+    setScreen('paused');
+  }, []);
+  const handleCancelArmyOrder = useCallback(() => setSelectedArmyId(null), []);
 
   if (exitedSession) {
     return (
@@ -1135,7 +1325,7 @@ export default function App() {
             countries={countriesList}
             cities={citiesList}
             armies={campaign.armies}
-            battlePlans={campaign.battlePlans ?? []}
+            battlePlans={campaign.battlePlans ?? EMPTY_BATTLE_PLANS}
             battlePlanDrawMode={battlePlanDrawMode}
             revealedEnemyArmyIds={revealedEnemyArmyIds}
             relations={campaign.relations}
@@ -1150,7 +1340,6 @@ export default function App() {
             onBattlePlanProvinceClick={handleBattlePlanProvinceClick}
             onSelectArmy={handleSelectArmy}
             onOrderArmyMove={handleOrderArmyMove}
-            onZoomChange={() => {}}
           />
 
           {/* ACTIVE HOI4 BATTLE PLAN DRAWING TOOLBAR BANNER */}
@@ -1242,28 +1431,13 @@ export default function App() {
             onTogglePolitical={handleTogglePolitical}
             onOpenNotificationInbox={handleOpenNotificationInbox}
             onSelectMinistry={handleSelectMinistry}
-            onCycleLayer={() => {
-              soundEngine.playClick();
-              setLayerMode(
-                (prev) => LAYER_ORDER[(LAYER_ORDER.indexOf(prev) + 1) % LAYER_ORDER.length]
-              );
-            }}
-            onZoomIn={() => mapRef.current?.zoomBy(1.4)}
-            onZoomOut={() => mapRef.current?.zoomBy(0.72)}
-            onTogglePlay={() => {
-              soundEngine.playClick();
-              setIsRunning((prev) => !prev);
-            }}
-            onCycleSpeed={() => {
-              soundEngine.playClick();
-              setSimSpeed((prev) => (prev === 1 ? 2 : prev === 2 ? 3 : 1));
-            }}
-            onOpenPause={() => {
-              soundEngine.playClick();
-              setIsRunning(false);
-              setScreen('paused');
-            }}
-            onCancelArmyOrder={() => setSelectedArmyId(null)}
+            onCycleLayer={handleCycleLayer}
+            onZoomIn={handleZoomIn}
+            onZoomOut={handleZoomOut}
+            onTogglePlay={handleTogglePlay}
+            onCycleSpeed={handleCycleSpeed}
+            onOpenPause={handleOpenPause}
+            onCancelArmyOrder={handleCancelArmyOrder}
           />
 
           {/* 1ST ICON & TOP-LEFT FLAG: COMPREHENSIVE STATE GOVERNANCE & TBMM LEGISLATION PANEL */}
@@ -1319,11 +1493,33 @@ export default function App() {
             />
           )}
 
-          {/* EXISTING MINISTRY TABS (Economy, Laws, Diplomacy, Shadow — fully preserved!) */}
+          {/* SHADOW / EYE ICON: COMPREHENSIVE INTELLIGENCE AGENCY & SHADOW OPERATIONS HQ */}
+          {activeMinistry === 'shadow' && (
+            <IntelligenceAgencyPanel
+              campaign={campaign}
+              initialTargetCountryId={intelTargetCountryId}
+              onUpgradeDirectorate={handleUpgradeIntelDirectorate}
+              onUpdateDirectorateBudget={handleUpdateIntelDirectorateBudget}
+              onDeployAgent={handleDeployIntelAgent}
+              onBoostInfiltration={handleBoostInfiltration}
+              onCreateProxyParty={handleCreateProxyParty}
+              onFundProxyParty={handleFundProxyParty}
+              onLaunchSpyOperation={handleLaunchSpyOperation}
+              onRunCounterSweep={handleRunCounterSweep}
+              onResolveSpyThreat={handleResolveSpyThreat}
+              onClose={() => {
+                setActiveMinistry(null);
+                setIntelTargetCountryId(null);
+              }}
+            />
+          )}
+
+          {/* EXISTING MINISTRY TABS (Economy, Laws, Diplomacy — fully preserved!) */}
           {activeMinistry &&
             activeMinistry !== 'ministries' &&
             activeMinistry !== 'government' &&
-            activeMinistry !== 'military' && (
+            activeMinistry !== 'military' &&
+            activeMinistry !== 'shadow' && (
               <MinistryPanel
                 activeTab={activeMinistry}
                 campaign={campaign}
@@ -1367,6 +1563,12 @@ export default function App() {
                 covertOperations={bundle.config.covertOperations}
                 onDiplomaticAction={handleDiplomaticAction}
                 onExecuteCovertOp={handleExecuteCovertOp}
+                onOpenIntelHQ={(targetCountryId) => {
+                  soundEngine.playClick();
+                  setIntelTargetCountryId(targetCountryId);
+                  setActiveMinistry('shadow');
+                  setSelectedTarget(null);
+                }}
                 onOrderMarchHere={
                   selectedArmyId &&
                   selectedProvince &&
@@ -1461,7 +1663,7 @@ export default function App() {
             />
           )}
 
-          {/* Pause Modal */}
+          {/* Pause Modal (User-triggered only via top-right menu / Esc) */}
           {screen === 'paused' && !activeOverlay && (
             <StatusModal
               variant="paused"
@@ -1477,24 +1679,7 @@ export default function App() {
               }}
               onRestart={() => {
                 soundEngine.playClick();
-                startNewCampaign(bundle, campaign.playerCountryId);
-              }}
-              onReturnToMenu={() => {
-                soundEngine.playClick();
-                setSaveSlots(listSaveSlots());
-                setScreen('title');
-              }}
-            />
-          )}
-
-          {/* Victory / Defeat Modal */}
-          {screen === 'gameover' && (
-            <StatusModal
-              variant={campaign.outcome === 'victory' ? 'victory' : 'defeat'}
-              campaign={campaign}
-              onRestart={() => {
-                soundEngine.playClick();
-                startNewCampaign(bundle, campaign.playerCountryId);
+                setActiveOverlay('new-game');
               }}
               onReturnToMenu={() => {
                 soundEngine.playClick();

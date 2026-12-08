@@ -9,10 +9,14 @@ import React, {
 import {
   applyProvinceShade,
   getCachedAdmin1Provinces,
+  getCachedAdmin1SpatialIndex,
   loadGlobalAdmin1Provinces,
+  normalizeAdmin1NameKey,
   pickAdmin1Province,
+  queryAdmin1InViewport,
   resolveAdmin1BaseColor,
   type Admin1ProvinceShape,
+  type Admin1SpatialIndex,
 } from '../game/admin1Loader';
 import {
   clampCamera,
@@ -74,7 +78,7 @@ interface WorldMapCanvasProps {
   onBattlePlanProvinceClick?: (provinceId: string) => void;
   onSelectArmy: (armyId: string | null) => void;
   onOrderArmyMove: (armyId: string, targetProvinceId: string) => void;
-  onZoomChange: (zoom: number, visibleCityCount: number) => void;
+  onZoomChange?: (zoom: number, visibleCityCount: number) => void;
 }
 
 interface HitArmyBox {
@@ -112,20 +116,15 @@ function isDarkHex(hex: string): boolean {
   return lum < 0.38;
 }
 
-function normalizeNameKey(name: string): string {
-  return name
-    .toLowerCase()
-    .replace(/ı/g, 'i')
-    .replace(/İ/g, 'i')
-    .replace(/ğ/g, 'g')
-    .replace(/ü/g, 'u')
-    .replace(/ş/g, 's')
-    .replace(/ö/g, 'o')
-    .replace(/ç/g, 'c')
-    .normalize('NFD')
-    .replace(/[\u0300-\u036f]/g, '')
-    .replace(/[^a-z0-9]/g, '');
-}
+const MIL_BUILDING_IDS = new Set([
+  'b_radar_tower',
+  'b_supply_hub',
+  'b_barracks_training',
+  'b_airbase_uav',
+  'b_aa_fortress',
+]);
+
+const MAX_RENDERED_PROVINCE_LABELS = 72;
 
 function resolveCountryFill(
   baseColor: string,
@@ -367,7 +366,7 @@ function drawArmyMedallion(
   ctx.restore();
 }
 
-export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
+const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
   (
     {
       countries,
@@ -395,6 +394,9 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const admin1Ref = useRef<Admin1ProvinceShape[]>(getCachedAdmin1Provinces() ?? []);
+    const admin1IndexRef = useRef<Admin1SpatialIndex | null>(getCachedAdmin1SpatialIndex());
+    const frustumScratchRef = useRef<Admin1ProvinceShape[]>([]);
+    const oceanGradCacheRef = useRef<{ w: number; h: number; grad: CanvasGradient } | null>(null);
 
     // Precompute real Natural Earth country shapes and cached Path2D once
     const worldShapes = useMemo(() => getWorldCountryShapes(), []);
@@ -438,10 +440,43 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     const cityByCountryAndName = useMemo(() => {
       const map = new Map<string, CityData>();
       for (const c of cities) {
-        map.set(`${c.countryId}|${normalizeNameKey(c.name)}`, c);
+        map.set(`${c.countryId}|${normalizeAdmin1NameKey(c.name)}`, c);
       }
       return map;
     }, [cities]);
+
+    // Pre-project city coordinates once whenever city list updates (eliminates per-frame lonLatToWorld churn)
+    const cityWorldCoords = useMemo(() => {
+      const map = new Map<string, [number, number]>();
+      for (const c of cities) {
+        map.set(c.id, lonLatToWorld(c.lon, c.lat));
+      }
+      return map;
+    }, [cities]);
+
+    // Pre-filter cities that actually have military facilities so Pass 6B iterates only those few cities
+    const militaryFacilityCities = useMemo(() => {
+      const list: { city: CityData; milIds: string[]; wx: number; wy: number; hasRadar: boolean }[] = [];
+      for (const city of cities) {
+        if (!city.buildings || city.buildings.length === 0) continue;
+        const milIds: string[] = [];
+        for (const id of city.buildings) {
+          if (MIL_BUILDING_IDS.has(id) && !milIds.includes(id)) {
+            milIds.push(id);
+          }
+        }
+        if (milIds.length === 0) continue;
+        const [wx, wy] = cityWorldCoords.get(city.id) ?? lonLatToWorld(city.lon, city.lat);
+        list.push({
+          city,
+          milIds,
+          wx,
+          wy,
+          hasRadar: milIds.includes('b_radar_tower'),
+        });
+      }
+      return list;
+    }, [cities, cityWorldCoords]);
 
     // Map strategic city ID -> Admin1 province shape (for army positioning & selection highlight)
     const flagImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
@@ -494,6 +529,8 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       countryByIso,
       cityById,
       cityByCountryAndName,
+      cityWorldCoords,
+      militaryFacilityCities,
       onZoomChange,
     });
     propsRef.current = {
@@ -515,6 +552,8 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       countryByIso,
       cityById,
       cityByCountryAndName,
+      cityWorldCoords,
+      militaryFacilityCities,
       onZoomChange,
     };
 
@@ -526,6 +565,7 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       loadGlobalAdmin1Provinces().then((list) => {
         if (!alive) return;
         admin1Ref.current = list;
+        admin1IndexRef.current = getCachedAdmin1SpatialIndex();
         scheduleRenderRef.current();
       });
       return () => {
@@ -688,27 +728,35 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           countryByIso: cByIso,
           cityById: ctById,
           cityByCountryAndName: ctByName,
+          cityWorldCoords: ctCoords,
+          militaryFacilityCities: milCities,
           onZoomChange: notifyZoom,
         } = propsRef.current;
 
         const admin1List = admin1Ref.current;
+        const admin1Index = admin1IndexRef.current;
 
         ctx.save();
         ctx.scale(dpr, dpr);
 
-        // 1. REALISTIC DEEP OCEAN NAVY (#091426)
-        const oceanGrad = ctx.createRadialGradient(
-          vp.width * 0.5,
-          vp.height * 0.45,
-          80,
-          vp.width * 0.5,
-          vp.height * 0.5,
-          Math.max(vp.width, vp.height) * 0.85
-        );
-        oceanGrad.addColorStop(0, '#0d1d38');
-        oceanGrad.addColorStop(0.55, '#091426');
-        oceanGrad.addColorStop(1, '#060d1a');
-        ctx.fillStyle = oceanGrad;
+        // 1. REALISTIC DEEP OCEAN NAVY (#091426) — cached per viewport resize
+        let oceanCache = oceanGradCacheRef.current;
+        if (!oceanCache || oceanCache.w !== vp.width || oceanCache.h !== vp.height) {
+          const oceanGrad = ctx.createRadialGradient(
+            vp.width * 0.5,
+            vp.height * 0.45,
+            80,
+            vp.width * 0.5,
+            vp.height * 0.5,
+            Math.max(vp.width, vp.height) * 0.85
+          );
+          oceanGrad.addColorStop(0, '#0d1d38');
+          oceanGrad.addColorStop(0.55, '#091426');
+          oceanGrad.addColorStop(1, '#060d1a');
+          oceanCache = { w: vp.width, h: vp.height, grad: oceanGrad };
+          oceanGradCacheRef.current = oceanCache;
+        }
+        ctx.fillStyle = oceanCache.grad;
         ctx.fillRect(0, 0, vp.width, vp.height);
 
         const baseScale = Math.max(vp.width / WORLD_WIDTH, vp.height / WORLD_HEIGHT);
@@ -746,7 +794,7 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         const selectedCityId = selTarget?.type === 'city' ? selTarget.id : null;
         const selectedCityObj = selectedCityId ? ctById.get(selectedCityId) : undefined;
         const selectedNormKey = selectedCityObj
-          ? `${selectedCityObj.countryId}|${normalizeNameKey(selectedCityObj.name)}`
+          ? `${selectedCityObj.countryId}|${normalizeAdmin1NameKey(selectedCityObj.name)}`
           : null;
 
         const visibleShapes = shapes.filter(
@@ -815,37 +863,39 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         // Single hardware-accelerated texture blit for base world landmass & coastlines
         ctx.drawImage(baseLayerRef.current.canvas, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
-        // Pass 3A: GLOBAL NATURAL EARTH 10m ADMIN-1 STATES & PROVINCES (All 4,438 worldwide!)
-        // Frustum-culled & LOD-filtered so thousands of provinces render smoothly at 60 FPS
+        // Pass 3A: GLOBAL NATURAL EARTH 10m ADMIN-1 STATES & PROVINCES (Spatial-Grid Viewport Culled!)
+        // Only queries & draws provinces inside the active camera frustum — off-screen continents cost 0 CPU.
         const visibleAdmin1: Admin1ProvinceShape[] = [];
         let selectedAdmin1: Admin1ProvinceShape | null = null;
 
         if (admin1List.length > 0 && (provOpacity > 0.02 || selectedCityId !== null)) {
           const provStrokeW = Math.min(0.85, Math.max(0.42, 0.34 * Math.sqrt(cam.zoom))) / scale;
           const provBorderStyle = `rgba(11, 17, 30, ${(0.44 * provOpacity).toFixed(3)})`;
-          const minScreenPx = cam.zoom < 3.0 ? 5.5 : 2.5;
+          const minScreenPx = cam.zoom < 3.0 ? 6.0 : 2.8;
 
-          for (let i = 0; i < admin1List.length; i++) {
-            const prov = admin1List[i];
-            if (
-              prov.bbox.maxX < visMinX ||
-              prov.bbox.minX > visMaxX ||
-              prov.bbox.maxY < visMinY ||
-              prov.bbox.minY > visMaxY
-            ) {
-              continue;
-            }
+          const frustumCandidates = admin1Index
+            ? queryAdmin1InViewport(
+                admin1Index,
+                visMinX,
+                visMinY,
+                visMaxX,
+                visMaxY,
+                frustumScratchRef.current
+              )
+            : admin1List;
 
-            const linkedCity =
-              ctById.get(prov.id) ??
-              ctByName.get(`${prov.countryIso3}|${normalizeNameKey(prov.name)}`);
+          ctx.strokeStyle = provBorderStyle;
+          ctx.lineWidth = provStrokeW;
+
+          for (let i = 0; i < frustumCandidates.length; i++) {
+            const prov = frustumCandidates[i];
+            const linkedCity = ctById.get(prov.id) ?? ctByName.get(prov.normKey);
 
             const isSelectedProv =
               selectedCityId !== null &&
               (prov.id === selectedCityId ||
                 (linkedCity !== undefined && linkedCity.id === selectedCityId) ||
-                (selectedNormKey !== null &&
-                  `${prov.countryIso3}|${normalizeNameKey(prov.name)}` === selectedNormKey));
+                (selectedNormKey !== null && prov.normKey === selectedNormKey));
 
             const isCaptured =
               linkedCity !== undefined && linkedCity.countryId !== prov.countryIso3;
@@ -887,8 +937,6 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
             }
 
             if (provOpacity > 0.04) {
-              ctx.strokeStyle = provBorderStyle;
-              ctx.lineWidth = provStrokeW;
               ctx.stroke(path);
             }
           }
@@ -976,19 +1024,25 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           }
         }
 
-        // 5. COLLISION-FREE DYNAMIC GLOBAL ADMIN-1 PROVINCE / CITY LABELS (Never overlap!)
+        // 5. COLLISION-FREE DYNAMIC GLOBAL ADMIN-1 PROVINCE / CITY LABELS (LOD-capped for 60 FPS)
         if (provOpacity > 0.16 && visibleAdmin1.length > 0) {
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           const placedLabels: ScreenRect[] = [];
           const baseFontSize = Math.max(9.5, Math.min(12.5, 7.2 + cam.zoom * 0.65));
 
-          // visibleAdmin1 is already sorted by area descending -> major provinces naturally claim space first
+          // Sort visible frustum candidates descending by area only when > 1 so major provinces claim label space first
+          if (visibleAdmin1.length > 1) {
+            visibleAdmin1.sort((a, b) => b.area - a.area);
+          }
+
           for (let i = 0; i < visibleAdmin1.length; i++) {
             const prov = visibleAdmin1[i];
+            const isSel = selectedAdmin1?.id === prov.id;
+            if (!isSel && placedLabels.length >= MAX_RENDERED_PROVINCE_LABELS) continue;
+
             const screenW = (prov.bbox.maxX - prov.bbox.minX) * scale;
             const screenH = (prov.bbox.maxY - prov.bbox.minY) * scale;
-            const isSel = selectedAdmin1?.id === prov.id;
 
             // Only show label when province polygon is wide enough to hold readable typography
             if (!isSel && (screenW < 26 || screenH < 14)) continue;
@@ -997,9 +1051,7 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
             const sy = toScreenY(prov.centerY);
             if (sx < 12 || sx > vp.width - 12 || sy < 68 || sy > vp.height - 16) continue;
 
-            const linkedCity =
-              ctById.get(prov.id) ??
-              ctByName.get(`${prov.countryIso3}|${normalizeNameKey(prov.name)}`);
+            const linkedCity = ctById.get(prov.id) ?? ctByName.get(prov.normKey);
             const isCapital = Boolean(linkedCity?.isCapital);
 
             const fontSize = isCapital || isSel ? Math.min(13.5, baseFontSize + 1) : baseFontSize;
@@ -1039,10 +1091,9 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         }
 
         // 6. CAPITAL MARKERS (Crisp Matte Gold star pin at mid/close zoom)
-        const visibleCities = getVisibleCitiesForZoom(cityList, cam, vp);
+        const visibleCities = cam.zoom >= 1.9 ? getVisibleCitiesForZoom(cityList, cam, vp) : [];
         for (const marker of visibleCities) {
           if (!marker.city.isCapital) continue;
-          if (cam.zoom < 1.9) continue;
 
           const { screenX: sx, screenY: sy } = marker;
           ctx.beginPath();
@@ -1054,29 +1105,16 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           ctx.stroke();
         }
 
-        // 6B. STRATEGIC MILITARY FACILITIES ON PROVINCES + RADAR COVERAGE RINGS
-        const MIL_BUILDING_IDS = new Set([
-          'b_radar_tower',
-          'b_supply_hub',
-          'b_barracks_training',
-          'b_airbase_uav',
-          'b_aa_fortress',
-        ]);
-        if (cam.zoom >= 2.15) {
-          for (const city of cityList) {
-            if (!city.buildings || city.buildings.length === 0) continue;
-            const milIds = Array.from(
-              new Set(city.buildings.filter((id) => MIL_BUILDING_IDS.has(id)))
-            );
-            if (milIds.length === 0) continue;
-
-            const [cwx, cwy] = lonLatToWorld(city.lon, city.lat);
+        // 6B. STRATEGIC MILITARY FACILITIES ON PROVINCES + RADAR COVERAGE RINGS (Pre-filtered & LOD culled)
+        if (cam.zoom >= 2.15 && milCities.length > 0) {
+          for (let fIdx = 0; fIdx < milCities.length; fIdx++) {
+            const { city, milIds, wx: cwx, wy: cwy, hasRadar } = milCities[fIdx];
             const csx = toScreenX(cwx);
             const csy = toScreenY(cwy);
-            if (csx < -80 || csx > vp.width + 80 || csy < -80 || csy > vp.height + 80) continue;
+            if (csx < -120 || csx > vp.width + 120 || csy < -120 || csy > vp.height + 120) continue;
 
             // Faint Radar Tower early-warning ring for player radar stations
-            if (city.countryId === pId && milIds.includes('b_radar_tower')) {
+            if (city.countryId === pId && hasRadar) {
               const [rx] = lonLatToWorld(city.lon + 9.5, city.lat);
               const radPx = Math.abs(toScreenX(rx) - csx);
               ctx.save();
@@ -1277,16 +1315,16 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           const isPlayerArmy = army.countryId === pId;
           if (!showArmies) continue;
 
-          const fromCity = ctById.get(army.provinceId);
-          if (!fromCity) continue;
+          const fromCoords = ctCoords.get(army.provinceId);
+          if (!fromCoords) continue;
 
-          let [wx, wy] = lonLatToWorld(fromCity.lon, fromCity.lat);
+          let wx = fromCoords[0];
+          let wy = fromCoords[1];
           if (army.targetProvinceId) {
-            const toCity = ctById.get(army.targetProvinceId);
-            if (toCity) {
-              const [twx, twy] = lonLatToWorld(toCity.lon, toCity.lat);
-              wx = wx + (twx - wx) * army.marchProgress;
-              wy = wy + (twy - wy) * army.marchProgress;
+            const toCoords = ctCoords.get(army.targetProvinceId);
+            if (toCoords) {
+              wx = wx + (toCoords[0] - wx) * army.marchProgress;
+              wy = wy + (toCoords[1] - wy) * army.marchProgress;
             }
           }
 
@@ -1402,8 +1440,9 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
 
         const roundedZoom = Math.round(cam.zoom * 100) / 100;
         if (
-          Math.abs(lastZoomReportRef.current.zoom - roundedZoom) >= 0.05 ||
-          lastZoomReportRef.current.count !== visibleAdmin1.length
+          notifyZoom &&
+          (Math.abs(lastZoomReportRef.current.zoom - roundedZoom) >= 0.05 ||
+            lastZoomReportRef.current.count !== visibleAdmin1.length)
         ) {
           lastZoomReportRef.current = { zoom: roundedZoom, count: visibleAdmin1.length };
           notifyZoom(roundedZoom, visibleAdmin1.length || visibleCities.length);
@@ -1557,7 +1596,7 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
 
       // 0. HOI4 Battle Plan Drawing Mode intercepts clicks to paint Frontline or Offensive Targets
       if (battlePlanDrawMode) {
-        const hitAdmin1 = pickAdmin1Province(wx, wy, admin1Ref.current);
+        const hitAdmin1 = pickAdmin1Province(wx, wy, admin1Ref.current, admin1IndexRef.current);
         if (hitAdmin1 && onBattlePlanAdmin1Click) {
           onBattlePlanAdmin1Click(hitAdmin1);
           return;
@@ -1591,8 +1630,8 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         }
       }
 
-      // 2. Hit-test ALL 4,438 global Natural Earth Admin-1 provinces!
-      const hitAdmin1 = pickAdmin1Province(wx, wy, admin1Ref.current);
+      // 2. O(1)-cell spatial-indexed hit-test across ALL 4,438 global Natural Earth Admin-1 provinces!
+      const hitAdmin1 = pickAdmin1Province(wx, wy, admin1Ref.current, admin1IndexRef.current);
       if (hitAdmin1) {
         onSelectAdmin1Province(hitAdmin1, Boolean(selectedArmyId));
         return;
@@ -1646,4 +1685,5 @@ export const WorldMapCanvas = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
   }
 );
 
-WorldMapCanvas.displayName = 'WorldMapCanvas';
+WorldMapCanvasInner.displayName = 'WorldMapCanvas';
+export const WorldMapCanvas = React.memo(WorldMapCanvasInner);

@@ -81,7 +81,7 @@ function formatDelta(val: number, decimals = 1): string {
   return val >= 0 ? `+${fixed}` : fixed;
 }
 
-export const GameHUD: React.FC<GameHUDProps> = ({
+export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   campaign,
   config,
   layerMode,
@@ -107,9 +107,13 @@ export const GameHUD: React.FC<GameHUDProps> = ({
   if (!player) return null;
 
   const proj = calculateMonthlyProjection(campaign, config);
-  const ownedProvinceCount = Object.values(campaign.cities).filter(
+  const allCities = Object.values(campaign.cities);
+  const totalCitiesCount = allCities.length;
+  const ownedProvinceCount = allCities.filter(
     (c) => c.countryId === campaign.playerCountryId
   ).length;
+  const hasWorldHegemony = totalCitiesCount > 0 && ownedProvinceCount === totalCitiesCount;
+  const isGovernmentInExile = ownedProvinceCount === 0;
   const activeWars = Object.values(campaign.relations).filter((r) => r.status === 'war');
   const activeAllies = Object.values(campaign.relations).filter((r) => r.status === 'alliance');
   const dateText = formatTurnDate(campaign.year, campaign.month, campaign.day);
@@ -307,6 +311,27 @@ export const GameHUD: React.FC<GameHUDProps> = ({
                     <span>{activeAllies.length} İttifak</span>
                   </button>
                 )}
+                {hasWorldHegemony && (
+                  <span
+                    data-testid="world-domination-badge"
+                    className="flex items-center gap-1 rounded-[4px] border border-[#EAB308]/70 bg-amber-950/85 px-2 py-0.5 text-[11px] font-bold text-[#FDE047]"
+                    title="Tüm bölgeler kontrol altında — serbest oyun sınırsız devam ediyor"
+                  >
+                    <Star className="h-3 w-3 fill-[#EAB308] text-[#EAB308]" />
+                    <span>Küresel Hakimiyet (%100)</span>
+                  </span>
+                )}
+
+                {isGovernmentInExile && (
+                  <span
+                    data-testid="exile-government-badge"
+                    className="flex items-center gap-1 rounded-[4px] border border-amber-500/65 bg-amber-950/80 px-2 py-0.5 text-[11px] font-bold text-amber-200"
+                    title="Tüm şehirler kaybedildi — Sürgün Hükümeti ve yeraltı direnişi olarak devam ediliyor"
+                  >
+                    <Eye className="h-3 w-3 text-[#EAB308]" />
+                    <span>Sürgün Hükümeti · Yeraltı Direnişi</span>
+                  </span>
+                )}
               </div>
             </div>
           </div>
@@ -428,10 +453,10 @@ export const GameHUD: React.FC<GameHUDProps> = ({
             type="button"
             onClick={onTogglePlay}
             data-testid="sim-status-banner"
-            className={`pointer-events-auto flex items-center gap-1.5 rounded-b-[6px] border-x border-b px-4 py-0.5 text-[11px] font-semibold tracking-wide backdrop-blur-md shadow-[0_6px_18px_rgba(2,6,18,0.72)] transition-colors cursor-pointer whitespace-nowrap ${
+            className={`pointer-events-auto flex items-center gap-1.5 rounded-b-[6px] border-x border-b px-4 py-0.5 text-[11px] font-semibold tracking-wide shadow-[0_6px_18px_rgba(2,6,18,0.72)] transition-colors cursor-pointer whitespace-nowrap ${
               isRunning
-                ? 'border-[#38BDF8]/55 bg-[#0B111E]/92 text-[#38BDF8] hover:border-[#38BDF8] hover:text-sky-200'
-                : 'border-amber-400/40 bg-[#0B111E]/92 text-amber-300 hover:border-amber-300 hover:text-amber-100'
+                ? 'border-[#38BDF8]/55 bg-[#0B111E]/95 text-[#38BDF8] hover:border-[#38BDF8] hover:text-sky-200'
+                : 'border-amber-400/40 bg-[#0B111E]/95 text-amber-300 hover:border-amber-300 hover:text-amber-100'
             }`}
           >
             {isRunning ? (
@@ -493,4 +518,6 @@ export const GameHUD: React.FC<GameHUDProps> = ({
       )}
     </div>
   );
-};
+});
+
+GameHUD.displayName = 'GameHUD';
