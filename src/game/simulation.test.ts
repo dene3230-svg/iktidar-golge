@@ -31,19 +31,27 @@ import {
   upgradeIntelDirectorate,
 } from './simulation';
 import {
-  FORCE_CLASS_ORDER,
-  createInitialMilitaryStore,
-  deployCommanderToBorder,
-  executeRemoteStrike,
-  getProvinceBorderGarrison,
-  produceForceUnit,
-  recallCommanderToReserve,
-  recruitNewCommanderArmy,
-  resolveInstantCombat,
-  tickMilitaryStorePassive,
-  transferForceBetweenReserveAndArmy,
-  upgradeForceTech,
-} from './militaryStore';
+  WAR_UNIT_ORDER,
+  adjustDetachmentUnitCount,
+  advanceWarfareExpeditions,
+  applyBattleOutcomeToCampaign,
+  computeArmyDisplayStrength,
+  createTacticalBattleState,
+  estimateExpeditionPlan,
+  executeAnnexationDemand,
+  executeAiTurnForSide,
+  executeNuclearStrikeOnCountry,
+  getAttackableTargetIds,
+  getEnemyArsenal,
+  getReachableCells,
+  launchExpedition,
+  moveBattleDetachment,
+  produceWarUnit,
+  resolveAutoBattleInstant,
+  retreatExpedition,
+  splitForcesIntoDetachments,
+  startSideTurn,
+} from './warfareEngine';
 import {
   computeOperationOdds,
   generateGraduatedIntelDossier,
@@ -176,17 +184,11 @@ test('2026 campaign creation, zero-lag empty legacy armies, building constructio
   state = bRes.next;
   assert.equal(state.cities.ankara.buildings?.length, ankaraBuildingsBefore + 1);
 
-  // Initialize zero-lag MilitaryStore & verify strict Peace-State Lock on Athens
-  const store = createInitialMilitaryStore(state);
-  assert.equal(store.armies.length, 3);
-  const firstArmy = store.armies[0];
-
-  const blockedAttack = resolveInstantCombat(store, state, firstArmy.id, 'athens');
-  assert.equal(blockedAttack.ok, false);
-  const blockedStrike = executeRemoteStrike(store, state, 'athens', 'airstrike');
-  assert.equal(blockedStrike.ok, false);
-  assert.notEqual(state.relations.GRC.status, 'war');
-  assert.equal(state.cities.athens.countryId, 'GRC');
+  // Verify Modern Age 2 warfare state initialized with all 8 unit classes
+  assert.ok(state.warfare);
+  assert.equal(WAR_UNIT_ORDER.length, 8);
+  assert.ok(state.warfare.playerArsenal.infantry > 100000);
+  assert.ok(state.warfare.playerArsenal.tanks > 500);
 
   // Fabricate Casus Belli against Greece, then formally Declare War
   const cbRes = applyDiplomaticAction(state, 'GRC', 'fabricate_cb');
@@ -324,10 +326,9 @@ test('Global Natural Earth Admin-1 dataset includes all 81 Turkish provinces, 51
   assert.ok(matIrq.next.countries.IRQ, 'Parent minor country IRQ should be lazily created');
   assert.equal(matIrq.next.relations.IRQ.status, 'neutral');
 
-  // Instant combat into newly materialized foreign province must still enforce War Declaration rule
-  const store = createInitialMilitaryStore(matIrq.next);
-  const blocked = resolveInstantCombat(store, matIrq.next, store.armies[0].id, matIrq.cityId);
-  assert.equal(blocked.ok, false);
+  // Enemy arsenal is generated on-demand for lazily materialized minor countries too
+  const irqArsenal = getEnemyArsenal(matIrq.next, 'IRQ');
+  assert.ok(irqArsenal.infantry > 10000);
 });
 
 test('State Governance & TBMM Legislation: 40 laws, 600-seat roll-call voting, opposition lobbying, and decree enactment', () => {
@@ -434,114 +435,186 @@ test('Foreign Country HOI4 Diplomacy: improve_relations and establish_intel acti
   assert.equal(state.relations.GRC.intelNetworkLevel, intelBefore + 25);
 });
 
-test('Modern Age Defense Industry: 6 force classes production, Lv 1->10 tech upgrades, and commander reinforcement', () => {
-  const bundle = loadLiveDataFixture();
-  const state = createInitialCampaign(bundle, 'TUR');
-  const richPlayer = {
-    ...state.countries.TUR,
-    treasury: 5000,
-    manpower: 500000,
-    techPoints: 200,
-  };
-  const store = createInitialMilitaryStore(state);
-
-  // Produce all 6 force classes into Ready Reserve Pool
-  assert.equal(FORCE_CLASS_ORDER.length, 6);
-  for (const forceId of FORCE_CLASS_ORDER) {
-    const before = store.reservePool[forceId];
-    const res = produceForceUnit(store, richPlayer, forceId, 2);
-    assert.equal(res.ok, true, `Production failed for ${forceId}`);
-    assert.ok(store.reservePool[forceId] > before);
-  }
-
-  // Upgrade infantry and armor tech levels from Lv 1 -> Lv 3
-  assert.equal(store.techLevels.infantry, 1);
-  const u1 = upgradeForceTech(store, richPlayer, 'infantry');
-  assert.equal(u1.ok, true);
-  assert.equal(u1.newLevel, 2);
-  const u2 = upgradeForceTech(store, richPlayer, 'infantry');
-  assert.equal(u2.ok, true);
-  assert.equal(u2.newLevel, 3);
-  assert.equal(store.techLevels.infantry, 3);
-
-  // Recruit a new HOI4 Commander (4th Army) & transfer reserve armor + infantry into it
-  const countBefore = store.armies.length;
-  const rec = recruitNewCommanderArmy(store, richPlayer);
-  assert.equal(rec.ok, true);
-  assert.ok(rec.army);
-  assert.equal(store.armies.length, countBefore + 1);
-
-  const tanksBefore = rec.army!.forces.armor;
-  const reserveTanksBefore = store.reservePool.armor;
-  const xfer = transferForceBetweenReserveAndArmy(store, rec.army!.id, 'armor', 2);
-  assert.equal(xfer.ok, true);
-  assert.equal(rec.army!.forces.armor, tanksBefore + xfer.moved);
-  assert.equal(store.reservePool.armor, reserveTanksBefore - xfer.moved);
-});
-
-test('HOI4 1-Click Auto Border Deployment, Remote Strikes (air/missile/blockade), and Instant Conquest Frontline Advance', () => {
+test('Modern Age 2 Warfare Steps 1-4: 8-class production, Force Selection, UN penalty, Transit countdown, Retreat & 3-Detachment split', () => {
   const bundle = loadLiveDataFixture();
   let state = createInitialCampaign(bundle, 'TUR');
   state = {
     ...state,
     countries: {
       ...state.countries,
-      TUR: { ...state.countries.TUR, treasury: 3000, diplomacyPoints: 50 },
+      TUR: { ...state.countries.TUR, treasury: 5000, manpower: 500000, diplomacyPoints: 40 },
     },
   };
-  const store = createInitialMilitaryStore(state);
 
-  // 1-Click Auto Border Deployment against Greece distributes army evenly across western border provinces
-  const army = store.armies[0];
-  const dep = deployCommanderToBorder(store, state, army.id, 'GRC');
-  assert.equal(dep.ok, true);
-  assert.ok(dep.assignedProvinceIds.length >= 2);
-  assert.equal(army.order, 'border_watch');
-  assert.equal(army.targetCountryId, 'GRC');
+  // Produce all 8 unit classes
+  for (const unitId of WAR_UNIT_ORDER) {
+    const before = state.warfare.playerArsenal[unitId];
+    const prod = produceWarUnit(state, unitId, 1);
+    assert.equal(prod.ok, true, `Failed to produce ${unitId}`);
+    state = prod.next;
+    assert.ok(state.warfare.playerArsenal[unitId] > before);
+  }
 
-  // Verify equal per-province garrison share & passive fortification tick
-  const firstBorderProv = dep.assignedProvinceIds[0];
-  const garrisons = getProvinceBorderGarrison(store, firstBorderProv);
-  assert.ok(garrisons.some((g) => g.army.id === army.id));
-  const fortBefore = army.fortification;
-  tickMilitaryStorePassive(store);
-  assert.ok(army.fortification > fortBefore);
+  // Estimate expedition plan to Greece (without UN resolution)
+  const sendForces = { ...state.warfare.playerArsenal };
+  const plan = estimateExpeditionPlan(state, 'GRC', sendForces);
+  assert.equal(plan.hasUnResolution, false);
+  assert.ok(plan.diplomaticPenaltyWarning && plan.diplomaticPenaltyWarning.length > 0);
+  assert.ok(plan.travelDays >= 6 && plan.travelDays <= 35);
+  assert.ok(plan.costGold > 0 && plan.costSupply > 0);
+  assert.ok(plan.playerPower > plan.enemyPower);
 
-  // Recall to reserve clears frontline cleanly, then redeploy to GRC
-  const recRes = recallCommanderToReserve(store, army.id);
-  assert.equal(recRes.ok, true);
-  assert.equal(army.assignedProvinceIds.length, 0);
-  deployCommanderToBorder(store, state, army.id, 'GRC');
+  // Launching deducts forces from playerArsenal & spawns en_route expedition
+  const launched = launchExpedition(state, 'GRC', sendForces, 'athens');
+  assert.equal(launched.ok, true);
+  assert.ok(launched.expedition);
+  state = launched.next;
+  assert.equal(state.warfare.playerArsenal.infantry, 0);
+  assert.equal(state.warfare.expeditions.length, 1);
+  assert.equal(state.warfare.expeditions[0].status, 'en_route');
 
-  // Declare formal War on Greece
-  state = applyDiplomaticAction(state, 'GRC', 'fabricate_cb').next;
-  state = applyDiplomaticAction(state, 'GRC', 'war').next;
-  assert.equal(state.relations.GRC.status, 'war');
+  // Tick days until arrival -> transitions to awaiting_battle
+  const arrival = advanceWarfareExpeditions(state, launched.expedition!.totalDays);
+  state = arrival.next;
+  assert.ok(arrival.arrivedExpeditionIds.includes(launched.expedition!.id));
+  assert.equal(state.warfare.expeditions[0].status, 'awaiting_battle');
 
-  // Stack Remote Strikes (Airstrike + Ballistic Missile + Naval Blockade) to weaken Athens defense
-  const s1 = executeRemoteStrike(store, state, 'athens', 'airstrike');
-  assert.equal(s1.ok, true);
-  const s2 = executeRemoteStrike(store, state, 'athens', 'ballistic_missile');
-  assert.equal(s2.ok, true);
-  const s3 = executeRemoteStrike(store, state, 'athens', 'naval_blockade');
-  assert.equal(s3.ok, true);
-  assert.ok((store.cityDebuffs.athens?.defensePenalty ?? 0) >= 50);
-  assert.equal(store.cityDebuffs.athens?.blockaded, true);
+  // Test 3-Detachment auto-split & manual rebalance preserves exact totals
+  const split = splitForcesIntoDetachments(state.warfare.expeditions[0].forces);
+  assert.equal(
+    split[0].infantry + split[1].infantry + split[2].infantry,
+    state.warfare.expeditions[0].forces.infantry
+  );
+  const edited = adjustDetachmentUnitCount(
+    split,
+    state.warfare.expeditions[0].forces,
+    0,
+    'tanks',
+    split[0].tanks + 200
+  );
+  assert.equal(
+    edited[0].tanks + edited[1].tanks + edited[2].tanks,
+    state.warfare.expeditions[0].forces.tanks
+  );
 
-  // Boost attacking army heavily from reserve so conquest is guaranteed, then execute Instant Combat
-  army.forces.infantry += 90000;
-  army.forces.armor += 260;
-  army.forces.artillery += 140;
-  army.forces.air_uav += 80;
+  // Test Retreat turns expedition into 'returning' and eventually restores troops to playerArsenal
+  const ret = retreatExpedition(state, launched.expedition!.id);
+  state = ret.next;
+  assert.equal(state.warfare.expeditions[0].status, 'returning');
+  const returned = advanceWarfareExpeditions(state, state.warfare.expeditions[0].daysRemaining);
+  state = returned.next;
+  assert.equal(state.warfare.expeditions.length, 0);
+  assert.equal(state.warfare.playerArsenal.infantry, sendForces.infantry);
+});
 
-  const battle = resolveInstantCombat(store, state, army.id, 'athens');
-  assert.equal(battle.ok, true);
-  assert.equal(battle.report?.winner, 'attacker');
-  assert.equal(battle.capturedProvinceId, 'athens');
-  assert.ok(store.lastCombatReport?.captured);
-  // Conquered province is automatically folded into the commander's frontline!
-  assert.ok(army.assignedProvinceIds.includes('athens'));
-  assert.equal(store.cityDebuffs.athens, undefined);
+test('Modern Age 2 Warfare Steps 5-6: 2D Tactical Grid, Movement/Attack, Auto-Battle Conquest, Returning Troops, Nuclear & Annexation', () => {
+  const bundle = loadLiveDataFixture();
+  let state = createInitialCampaign(bundle, 'TUR');
+  state = {
+    ...state,
+    countries: {
+      ...state.countries,
+      TUR: { ...state.countries.TUR, treasury: 6000, diplomacyPoints: 50 },
+    },
+  };
+
+  // Launch overwhelming expedition against Greece
+  const sendForces = { ...state.warfare.playerArsenal };
+  const launchRes = launchExpedition(state, 'GRC', sendForces, 'athens');
+  assert.equal(launchRes.ok, true);
+  state = advanceWarfareExpeditions(launchRes.next, launchRes.expedition!.totalDays).next;
+  const exp = state.warfare.expeditions[0];
+  assert.equal(exp.status, 'awaiting_battle');
+
+  // Step 5: Build 2D Tactical Battlefield, verify grid terrain, movement & combat
+  let battle = createTacticalBattleState(state, exp, splitForcesIntoDetachments(exp.forces));
+  assert.equal(battle.detachments.length, 6);
+  const p1 = battle.detachments.find((d) => d.side === 'player')!;
+  const reachable = getReachableCells(battle, p1.id);
+  assert.ok(reachable.length > 0, 'Player detachment must have reachable tiles');
+
+  // Move player detachment forward toward bridge/center
+  const forwardTile = [...reachable].sort((a, b) => b.col - a.col)[0];
+  battle = moveBattleDetachment(battle, p1.id, forwardTile.col, forwardTile.row);
+  assert.equal(battle.detachments.find((d) => d.id === p1.id)!.hasMoved, true);
+
+  // Run automated turns until decisive battle winner is determined
+  let guard = 0;
+  while (!battle.winner && guard < 30) {
+    const pTurn = executeAiTurnForSide(battle, 'player');
+    battle = pTurn.next;
+    if (battle.winner) break;
+    battle = startSideTurn(battle, 'enemy');
+    const eTurn = executeAiTurnForSide(battle, 'enemy');
+    battle = eTurn.next;
+    if (battle.winner) break;
+    battle = startSideTurn(battle, 'player');
+    guard += 1;
+  }
+  assert.equal(battle.winner, 'player', 'Overwhelming Turkish force should win tactical battle');
+  assert.ok(battle.recentLogs.length > 0, 'Combat should log destroyed unit strikes');
+
+  // Step 6: Apply victory (builds 8-class report, annexes Greek provinces + queues returning troops)
+  const applied = applyBattleOutcomeToCampaign(state, battle);
+  const report = applied.report;
+  state = applied.next;
+  assert.equal(report.victory, true);
+  assert.ok(report.conqueredCount > 0);
+  assert.ok(computeArmyDisplayStrength(report.attackerSurvivors) > 0);
+  assert.equal(state.cities.athens.countryId, 'TUR');
+  assert.equal(state.warfare.expeditions.length, 1);
+  assert.equal(state.warfare.expeditions[0].status, 'returning');
+
+  // Advance returning countdown -> surviving units rejoin playerArsenal
+  const afterReturn = advanceWarfareExpeditions(state, state.warfare.expeditions[0].daysRemaining);
+  state = afterReturn.next;
+  assert.equal(state.warfare.expeditions.length, 0);
+  assert.ok(state.warfare.playerArsenal.infantry > 0);
+
+  // Instant Auto-Resolve helper smoke check
+  const irnLaunch = launchExpedition(state, 'IRN', { ...state.warfare.playerArsenal }, null);
+  assert.equal(irnLaunch.ok, true);
+  const autoBattle = resolveAutoBattleInstant(irnLaunch.next, irnLaunch.expedition!);
+  assert.ok(autoBattle.winner === 'player' || autoBattle.winner === 'enemy');
+
+  // Nuclear Strike & Annexation Demand checks
+  const irnRelBefore = state.relations.IRN.score;
+  const nucRes = executeNuclearStrikeOnCountry(state, 'IRN');
+  assert.equal(nucRes.ok, true);
+  state = nucRes.next;
+  assert.equal(state.relations.IRN.status, 'war');
+  assert.ok(state.relations.IRN.score <= irnRelBefore - 60);
+
+  // Test annexation demand against weakened country
+  const weakState: typeof state = {
+    ...state,
+    warfare: {
+      ...state.warfare,
+      enemyArsenals: {
+        ...state.warfare.enemyArsenals,
+        AZE: {
+          infantry: 1000,
+          artillery: 0,
+          apc: 0,
+          tanks: 0,
+          helicopters: 0,
+          bombers: 0,
+          submarines: 0,
+          warships: 0,
+        },
+      },
+    },
+  };
+  const annexRes = executeAnnexationDemand(weakState, 'AZE');
+  assert.equal(annexRes.ok, true);
+
+  // Also ensure attackable targets helper works cleanly on a fresh battle
+  const freshBattle = createTacticalBattleState(
+    irnLaunch.next,
+    irnLaunch.expedition!,
+    splitForcesIntoDetachments(irnLaunch.expedition!.forces)
+  );
+  assert.ok(Array.isArray(getAttackableTargetIds(freshBattle, freshBattle.detachments[0].id)));
 });
 
 test('Intelligence HQ: Real 2026 agencies, 4 directorates, graduated dossier (25/50/75/100%), and covert proxy party funding', () => {

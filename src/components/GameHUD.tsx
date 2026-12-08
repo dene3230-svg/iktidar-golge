@@ -4,6 +4,7 @@ import {
   Coins,
   Cpu,
   Eye,
+  FastForward,
   Handshake,
   Landmark,
   Layers,
@@ -13,19 +14,21 @@ import {
   Pause,
   Play,
   Plus,
+  RotateCcw,
   Scale,
   Shield,
   Star,
   Swords,
   Users,
-  X,
 } from 'lucide-react';
 import { calculateMonthlyProjection, formatTurnDate } from '../game/simulation';
+import { computeArmyDisplayStrength, formatStrengthCompact } from '../game/warfareEngine';
 import { CountryFlag } from './CountryFlag';
 import type {
   CampaignState,
   GameBalanceConfig,
   MapLayerMode,
+  MilitaryExpedition,
   MinistryTab,
 } from '../types/game';
 
@@ -38,11 +41,13 @@ interface GameHUDProps {
   pendingEventsCount: number;
   isRunning: boolean;
   simSpeed: 1 | 2 | 3;
-  hasCommanderBarOpen?: boolean;
+  expeditions: MilitaryExpedition[];
   actionFeedback: string | null;
   onTogglePolitical: () => void;
   onOpenNotificationInbox: () => void;
   onSelectMinistry: (tab: MinistryTab) => void;
+  onOpenExpedition: (expeditionId: string) => void;
+  onFastForwardExpedition: (expeditionId: string) => void;
   onCycleLayer: () => void;
   onZoomIn: () => void;
   onZoomOut: () => void;
@@ -88,11 +93,13 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
   pendingEventsCount,
   isRunning,
   simSpeed,
-  hasCommanderBarOpen,
+  expeditions,
   actionFeedback,
   onTogglePolitical,
   onOpenNotificationInbox,
   onSelectMinistry,
+  onOpenExpedition,
+  onFastForwardExpedition,
   onCycleLayer,
   onZoomIn,
   onZoomOut,
@@ -503,13 +510,117 @@ export const GameHUD: React.FC<GameHUDProps> = React.memo(({
         })}
       </aside>
 
-      {/* TOAST FEEDBACK (Compact & non-intrusive, floats cleanly above Bottom Commander Bar) */}
+      {/* ACTIVE EXPEDITIONS & RETURNING TROOPS COUNTDOWN TRACKER (Top-Right) */}
+      {expeditions.length > 0 && (
+        <aside
+          aria-label="Aktif Askeri Seferler ve Geri Dönen Birlikler"
+          data-testid="hud-expeditions-tracker"
+          className="pointer-events-auto fixed right-3 top-[68px] z-30 flex w-[276px] max-w-[calc(100vw-72px)] flex-col gap-1.5"
+        >
+          {expeditions.map((exp) => {
+            const target = campaign.countries[exp.targetCountryId];
+            const targetName = target?.name ?? exp.targetCountryId;
+            const totalStr = computeArmyDisplayStrength(exp.forces);
+            const isReady = exp.status === 'awaiting_battle';
+            const isReturning = exp.status === 'returning';
+            const progressPct = isReady
+              ? 100
+              : Math.max(
+                  6,
+                  Math.min(100, Math.round(((exp.totalDays - exp.daysRemaining) / Math.max(1, exp.totalDays)) * 100))
+                );
+
+            return (
+              <div
+                key={exp.id}
+                data-testid={`hud-expedition-${exp.id}`}
+                className={`hoi-panel overflow-hidden rounded-[6px] border px-2.5 py-2 text-slate-100 ${
+                  isReady
+                    ? 'border-[#EAB308]/80 bg-[#17120a]/95'
+                    : isReturning
+                      ? 'border-emerald-500/55 bg-[#091815]/95'
+                      : 'border-rose-500/60 bg-[#180c12]/95'
+                }`}
+              >
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex items-center gap-1.5 min-w-0">
+                    {target?.iso2 && (
+                      <CountryFlag
+                        iso2={target.iso2}
+                        title={targetName}
+                        className="h-[16px] w-[24px] shrink-0 rounded-[2px] border border-slate-400/35"
+                      />
+                    )}
+                    <div className="min-w-0">
+                      <div className="truncate text-[11px] font-bold text-white">
+                        {isReturning
+                          ? `Geri Dönen Birlikler - ${targetName}`
+                          : `Askeri İşgal - ${targetName}`}
+                      </div>
+                      <div className="font-mono-num text-[10px] text-slate-300">
+                        {formatStrengthCompact(totalStr)} Kuvvet ·{' '}
+                        <span
+                          className={
+                            isReady
+                              ? 'font-bold text-[#FDE047]'
+                              : isReturning
+                                ? 'font-bold text-emerald-300'
+                                : 'font-bold text-rose-300'
+                          }
+                        >
+                          {isReady ? 'Temas Kuruldu!' : `${exp.daysRemaining} gün`}
+                        </span>
+                      </div>
+                    </div>
+                  </div>
+
+                  {isReady ? (
+                    <button
+                      type="button"
+                      data-testid={`hud-expedition-battle-${exp.id}`}
+                      onClick={() => onOpenExpedition(exp.id)}
+                      className="flex shrink-0 items-center gap-1 rounded-[4px] border border-[#EAB308] bg-amber-600 px-2 py-1 text-[10px] font-extrabold text-slate-950 hover:bg-amber-500 cursor-pointer"
+                    >
+                      <Swords className="h-3 w-3" />
+                      <span>Savaşa Gir</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      data-testid={`hud-expedition-ff-${exp.id}`}
+                      onClick={() => onFastForwardExpedition(exp.id)}
+                      title="İntikal süresini hızla tamamla"
+                      className="flex shrink-0 items-center gap-1 rounded-[4px] border border-slate-500/50 bg-slate-900/90 px-2 py-1 text-[10px] font-bold text-sky-200 hover:border-[#38BDF8] hover:text-white cursor-pointer"
+                    >
+                      {isReturning ? (
+                        <RotateCcw className="h-3 w-3 text-emerald-400" />
+                      ) : (
+                        <FastForward className="h-3 w-3 text-[#38BDF8]" />
+                      )}
+                      <span>İlerlet</span>
+                    </button>
+                  )}
+                </div>
+
+                <div className="mt-1.5 h-1 w-full overflow-hidden rounded-full bg-slate-800">
+                  <div
+                    className={`h-full transition-all duration-300 ${
+                      isReady ? 'bg-[#EAB308]' : isReturning ? 'bg-emerald-400' : 'bg-rose-500'
+                    }`}
+                    style={{ width: `${progressPct}%` }}
+                  />
+                </div>
+              </div>
+            );
+          })}
+        </aside>
+      )}
+
+      {/* TOAST FEEDBACK (Compact & non-intrusive) */}
       {actionFeedback && (
         <div
           data-testid="hud-toast"
-          className={`pointer-events-none hoi-panel fixed right-3 z-40 max-w-sm rounded-[6px] border-[#38BDF8]/40 px-3.5 py-2 text-xs text-slate-100 ${
-            hasCommanderBarOpen ? 'bottom-[130px]' : 'bottom-4'
-          }`}
+          className="pointer-events-none hoi-panel fixed bottom-4 right-3 z-40 max-w-sm rounded-[6px] border-[#38BDF8]/40 px-3.5 py-2 text-xs text-slate-100"
         >
           {actionFeedback}
         </div>

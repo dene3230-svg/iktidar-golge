@@ -28,6 +28,10 @@ import {
   getDirectorateUpgradeCost,
   getMaxFieldAgents,
 } from './intelligenceData';
+import {
+  advanceWarfareExpeditions,
+  createInitialWarfareState,
+} from './warfareEngine';
 import type {
   ArmyEchelon,
   ArmyOrderType,
@@ -466,6 +470,7 @@ export function createInitialCampaign(
     ministryLevels: getInitialMinistryLevels(),
     completedMinistryActions: {},
     intelligence,
+    warfare: createInitialWarfareState(playerCountryId, countriesMap),
     resolvedEventIds: [],
     activeEvent: null,
     pendingEvents: [],
@@ -1137,8 +1142,9 @@ export function advanceSimulationStep(
   daysToAdvance = 30,
   deterministicEventIdx?: number
 ): CampaignState {
-  // Zero-lag architecture: no per-unit marching or pathfinding loops on simulation ticks
-  const working = campaign;
+  // Zero-lag architecture: tick lightweight Modern Age 2 expedition transit & returning timers
+  const expStep = advanceWarfareExpeditions(campaign, daysToAdvance);
+  const working = expStep.next;
 
   let nextDay = working.day + daysToAdvance;
   let nextMonth = working.month;

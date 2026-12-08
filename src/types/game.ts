@@ -681,103 +681,127 @@ export interface CampaignState {
   outcome: 'ongoing' | 'victory' | 'defeat';
   outcomeReason: string | null;
   dataVersion: string;
-  /** Optional snapshot persisted only on Save/Load (runtime lives in zero-lag MilitaryStore ref) */
-  militarySnapshot?: MilitaryStoreState;
+  /** Modern Age 2 Warfare, 8-class Arsenal, Expeditions & Returning Troops state */
+  warfare: WarfareState;
 }
 
-export type ForceClassId =
+// ==================== MODERN AGE 2 WARFARE & DETACHMENT SYSTEM ====================
+
+export type WarUnitClassId =
   | 'infantry'
-  | 'armor'
   | 'artillery'
-  | 'air_uav'
-  | 'air_defense'
-  | 'navy';
+  | 'apc'
+  | 'tanks'
+  | 'helicopters'
+  | 'bombers'
+  | 'submarines'
+  | 'warships';
 
-export type ForceInventory = Record<ForceClassId, number>;
+export type WarArmyCounts = Record<WarUnitClassId, number>;
 
-export type FrontlineOrderType = 'reserve' | 'border_watch' | 'offensive';
+export type ExpeditionStatus = 'en_route' | 'awaiting_battle' | 'returning';
 
-export type RemoteStrikeType = 'airstrike' | 'ballistic_missile' | 'naval_blockade';
-
-export interface FrontlineArmy {
+export interface MilitaryExpedition {
   id: string;
-  countryId: string;
-  armyName: string;
-  commanderName: string;
-  rank: CommanderRank;
-  traitId: CommanderTraitId;
-  traitName: string;
-  traitBonusLabel: string;
-  skill: number; // 1..6
-  xp: number;
-  color: string;
-  forces: ForceInventory;
-  order: FrontlineOrderType;
-  targetCountryId: string | null;
-  assignedProvinceIds: string[];
-  fortification: number; // 0..35 (%)
-  deterrence: number;
+  attackerCountryId: string;
+  targetCountryId: string;
+  targetCountryName: string;
+  targetProvinceId: string | null;
+  forces: WarArmyCounts;
+  totalDays: number;
+  daysRemaining: number;
+  status: ExpeditionStatus;
+  costGold: number;
+  costSupply: number;
+  originLon: number;
+  originLat: number;
+  targetLon: number;
+  targetLat: number;
+  unSanctioned: boolean;
+  label: string;
 }
 
-export interface CityStrikeDebuff {
-  defensePenalty: number; // 0..65 (%)
-  moralePenalty: number; // 0..40 (%)
-  blockaded: boolean;
-  strikeCount: number;
-  lastStrikeType?: RemoteStrikeType;
-}
-
-export interface MapStrikeEffect {
+export interface BattleResultReport {
   id: string;
-  strikeType: RemoteStrikeType;
-  fromLon: number;
-  fromLat: number;
-  toLon: number;
-  toLat: number;
-  color: string;
-  createdAt: number;
-  durationMs: number;
-}
-
-export interface CombatSimulationReport {
-  id: string;
-  winner: 'attacker' | 'defender';
-  captured: boolean;
-  targetProvinceId: string;
-  targetProvinceName: string;
+  expeditionId: string;
+  victory: boolean;
+  attackerCountryId: string;
+  attackerCountryName: string;
+  attackerIso2: string;
   defenderCountryId: string;
   defenderCountryName: string;
-  attackerArmyId: string;
-  attackerArmyName: string;
-  commanderName: string;
-  attackerScore: number;
-  defenderScore: number;
-  breakdown: {
-    attackerGround: number;
-    attackerAirUav: number;
-    attackerMissile: number;
-    attackerCommanderBonusPct: number;
-    defenderGround: number;
-    defenderAirDefense: number;
-    defenderFortificationPct: number;
-    strikeDebuffPct: number;
-  };
-  attackerLosses: ForceInventory;
-  defenderLosses: ForceInventory;
+  defenderIso2: string;
+  attackerInitial: WarArmyCounts;
+  attackerLosses: WarArmyCounts;
+  attackerSurvivors: WarArmyCounts;
+  defenderInitial: WarArmyCounts;
+  defenderLosses: WarArmyCounts;
+  defenderSurvivors: WarArmyCounts;
+  conqueredProvinceNames: string[];
+  conqueredCount: number;
+  returnDays: number;
+  turnsFought: number;
   summary: string;
 }
 
-export interface MilitaryStoreState {
-  playerCountryId: string;
-  reservePool: ForceInventory;
-  techLevels: Record<ForceClassId, number>;
-  armies: FrontlineArmy[];
-  aiCountryForces: Record<string, ForceInventory>;
-  aiTechLevels: Record<string, number>;
-  cityDebuffs: Record<string, CityStrikeDebuff>;
-  activeStrikes: MapStrikeEffect[];
-  lastCombatReport: CombatSimulationReport | null;
-  version: number;
+export interface WarfareState {
+  playerArsenal: WarArmyCounts;
+  enemyArsenals: Record<string, WarArmyCounts>;
+  expeditions: MilitaryExpedition[];
+  lastBattleResult: BattleResultReport | null;
+}
+
+export type BattleTerrainType = 'plain' | 'hill' | 'forest' | 'river' | 'bridge' | 'coast';
+
+export interface BattleDetachment {
+  id: string;
+  side: 'player' | 'enemy';
+  index: 1 | 2 | 3;
+  name: string;
+  col: number;
+  row: number;
+  initialForces: WarArmyCounts;
+  forces: WarArmyCounts;
+  hasMoved: boolean;
+  hasAttacked: boolean;
+  eliminated: boolean;
+}
+
+export interface BattleStrikeLog {
+  id: string;
+  attackerId: string;
+  attackerName: string;
+  attackerSide: 'player' | 'enemy';
+  targetId: string;
+  targetName: string;
+  fromCol: number;
+  fromRow: number;
+  toCol: number;
+  toRow: number;
+  destroyed: WarArmyCounts;
+  totalDestroyed: number;
+  terrainBonusLabel: string | null;
+  timestamp: number;
+}
+
+export interface TacticalBattleState {
+  expeditionId: string;
+  attackerCountryId: string;
+  attackerCountryName: string;
+  attackerIso2: string;
+  defenderCountryId: string;
+  defenderCountryName: string;
+  defenderIso2: string;
+  cols: number;
+  rows: number;
+  hasCoast: boolean;
+  grid: BattleTerrainType[][];
+  detachments: BattleDetachment[];
+  turn: number;
+  activeSide: 'player' | 'enemy';
+  winner: 'player' | 'enemy' | null;
+  recentLogs: BattleStrikeLog[];
+  lastDestroyedBanner: BattleStrikeLog | null;
 }
 
 export interface SaveSlotMeta {
