@@ -18,6 +18,7 @@ import {
   type Admin1ProvinceShape,
   type Admin1SpatialIndex,
 } from '../game/admin1Loader';
+import { createFallbackCountry } from '../game/gameClock';
 import {
   clampCamera,
   getProvinceOpacity,
@@ -31,24 +32,30 @@ import {
   type MapCamera,
 } from '../game/mapEngine';
 import {
+  formatGrowthBadge,
+  formatMapPopulationBadge,
+  getCountryMetricsByIso,
+  getDiplomaticRelation,
+  resolveMapModeFill,
+  type MapModeColorContext,
+} from '../game/mapModes';
+import {
   getWorldCountryShapes,
   pickWorldCountryShape,
+  type WorldCountryShape,
 } from '../game/worldGeometry';
-import { getFlagDataUrl } from './CountryFlag';
-import { formatStrengthCompact } from '../game/warfareEngine';
 import type {
   CityData,
   CountryData,
-  DiplomaticRelation,
-  MapLayerMode,
-  MapPulse,
-  MilitaryExpedition,
-  SelectionTarget,
+  MapModeId,
+  MapViewportRect,
+  SelectedMapEntity,
 } from '../types/game';
 
 export interface WorldMapHandle {
   zoomBy: (factor: number) => void;
   focusLonLat: (lon: number, lat: number, targetZoom?: number, instant?: boolean) => void;
+  focusWorldPoint: (wx: number, wy: number, instant?: boolean) => void;
   resetView: () => void;
   requestRedraw: () => void;
 }
@@ -56,25 +63,17 @@ export interface WorldMapHandle {
 interface WorldMapCanvasProps {
   countries: CountryData[];
   cities: CityData[];
-  expeditions: MilitaryExpedition[];
-  countryStrengths: Record<string, number>;
-  relations: Record<string, DiplomaticRelation>;
-  playerCountryId: string;
-  selectedTarget: SelectionTarget | null;
-  layerMode: MapLayerMode;
-  pulses: MapPulse[];
-  onSelectTarget: (target: SelectionTarget | null) => void;
-  onSelectAdmin1Province: (province: Admin1ProvinceShape) => void;
-  onClickExpedition?: (expeditionId: string) => void;
-  onZoomChange?: (zoom: number, visibleCityCount: number) => void;
-}
-
-interface HitExpeditionBadge {
-  expeditionId: string;
-  x: number;
-  y: number;
-  w: number;
-  h: number;
+  playerCountryId: string | null;
+  playerCountryIsoNumeric: string | null;
+  playerFactoryTotal: number;
+  selectedCountryId: string | null;
+  selectedCountryIsoNumeric: string | null;
+  selectedProvinceId: string | null;
+  mapMode: MapModeId;
+  diplomacyFocusIsoNumeric: string;
+  onSelectEntity: (entity: SelectedMapEntity | null) => void;
+  onZoomChange?: (zoom: number) => void;
+  onViewportChange?: (rect: MapViewportRect) => void;
 }
 
 interface ScreenRect {
@@ -83,6 +82,8 @@ interface ScreenRect {
   x1: number;
   y1: number;
 }
+
+const MAX_RENDERED_PROVINCE_LABELS = 72;
 
 function hexToRgb(hex: string): [number, number, number] {
   const clean = hex.replace('#', '');
@@ -104,43 +105,27 @@ function isDarkHex(hex: string): boolean {
   return lum < 0.38;
 }
 
-const MIL_BUILDING_IDS = new Set([
-  'b_radar_tower',
-  'b_supply_hub',
-  'b_barracks_training',
-  'b_airbase_uav',
-  'b_aa_fortress',
-]);
+function rectsOverlap(a: ScreenRect, b: ScreenRect): boolean {
+  return !(a.x1 < b.x0 || a.x0 > b.x1 || a.y1 < b.y0 || a.y0 > b.y1);
+}
 
-const MAX_RENDERED_PROVINCE_LABELS = 72;
+function worldToLonLat(wx: number, wy: number): [number, number] {
+  const lon = (wx / WORLD_WIDTH) * 360 - 180;
+  const lat = 78 - (wy / WORLD_HEIGHT) * (78 - -56);
+  return [Number(lon.toFixed(2)), Number(lat.toFixed(2))];
+}
 
-function resolveCountryFill(
-  baseColor: string,
-  playable: CountryData | undefined,
-  layerMode: MapLayerMode
-): string {
-  if (!playable || layerMode === 'political') {
-    return playable?.color ?? baseColor;
-  }
-  if (layerMode === 'stability') {
-    const s = playable.stability;
-    if (s >= 72) return '#1f8a5b';
-    if (s >= 55) return '#3d8252';
-    if (s >= 42) return '#b38922';
-    return '#b3342c';
-  }
-  if (layerMode === 'shadow') {
-    const sh = playable.shadowInfluence;
-    if (sh >= 65) return '#88203c';
-    if (sh >= 48) return '#9c3a32';
-    if (sh >= 32) return '#4d3b66';
-    return '#263854';
-  }
-  const gdp = playable.gdp;
-  if (gdp >= 5000) return '#ca9724';
-  if (gdp >= 1500) return '#277a6e';
-  if (gdp >= 600) return '#2f658f';
-  return '#3b4a5e';
+function formatTurkishTitleCase(upperName: string): string {
+  if (upperName === 'A.B.D.') return 'ABD';
+  return upperName
+    .split(/\s+/)
+    .map((word) => {
+      if (!word) return '';
+      const first = word.charAt(0).toLocaleUpperCase('tr-TR');
+      const rest = word.slice(1).toLocaleLowerCase('tr-TR');
+      return first + rest;
+    })
+    .join(' ');
 }
 
 function drawRoundedRectPath(
@@ -150,100 +135,35 @@ function drawRoundedRectPath(
   w: number,
   h: number,
   r: number
-) {
+): void {
+  const rad = Math.min(r, w * 0.5, h * 0.5);
   ctx.beginPath();
-  ctx.moveTo(x + r, y);
-  ctx.lineTo(x + w - r, y);
-  ctx.quadraticCurveTo(x + w, y, x + w, y + r);
-  ctx.lineTo(x + w, y + h - r);
-  ctx.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
-  ctx.lineTo(x + r, y + h);
-  ctx.quadraticCurveTo(x, y + h, x, y + h - r);
-  ctx.lineTo(x, y + r);
-  ctx.quadraticCurveTo(x, y, x + r, y);
+  ctx.moveTo(x + rad, y);
+  ctx.lineTo(x + w - rad, y);
+  ctx.quadraticCurveTo(x + w, y, x + w, y + rad);
+  ctx.lineTo(x + w, y + h - rad);
+  ctx.quadraticCurveTo(x + w, y + h, x + w - rad, y + h);
+  ctx.lineTo(x + rad, y + h);
+  ctx.quadraticCurveTo(x, y + h, x, y + h - rad);
+  ctx.lineTo(x, y + rad);
+  ctx.quadraticCurveTo(x, y, x + rad, y);
   ctx.closePath();
 }
 
-function rectsOverlap(a: ScreenRect, b: ScreenRect): boolean {
-  return !(a.x1 < b.x0 || a.x0 > b.x1 || a.y1 < b.y0 || a.y0 > b.y1);
-}
-
-/**
- * Draws a crisp procedural miniature military facility badge directly on the map canvas.
- */
-function drawFacilityMiniIcon(
-  ctx: CanvasRenderingContext2D,
-  cx: number,
-  cy: number,
-  buildingId: string
-) {
-  const s = 11;
-  const x = Math.round(cx - s * 0.5);
-  const y = Math.round(cy - s * 0.5);
-
-  ctx.save();
-  ctx.fillStyle = 'rgba(11, 17, 30, 0.9)';
-  drawRoundedRectPath(ctx, x, y, s, s, 2.5);
+function drawMiniFactoryIcon(ctx: CanvasRenderingContext2D, x: number, y: number): void {
+  // Crisp 9x9 minimalist industrial factory silhouette (sawtooth roof + chimney)
+  ctx.fillStyle = '#fbbf24';
+  ctx.beginPath();
+  ctx.moveTo(x, y + 8);
+  ctx.lineTo(x, y + 3.5);
+  ctx.lineTo(x + 3, y + 5.2);
+  ctx.lineTo(x + 3, y + 3.5);
+  ctx.lineTo(x + 6, y + 5.2);
+  ctx.lineTo(x + 6, y + 1);
+  ctx.lineTo(x + 8.5, y + 1);
+  ctx.lineTo(x + 8.5, y + 8);
+  ctx.closePath();
   ctx.fill();
-
-  if (buildingId === 'b_radar_tower') {
-    ctx.strokeStyle = '#38bdf8';
-    ctx.lineWidth = 1.1;
-    drawRoundedRectPath(ctx, x, y, s, s, 2.5);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.arc(cx, cy + 1.5, 3.3, Math.PI * 1.15, Math.PI * 1.85);
-    ctx.stroke();
-    ctx.fillStyle = '#38bdf8';
-    ctx.beginPath();
-    ctx.arc(cx, cy + 2, 1.2, 0, Math.PI * 2);
-    ctx.fill();
-  } else if (buildingId === 'b_supply_hub') {
-    ctx.strokeStyle = '#eab308';
-    ctx.lineWidth = 1.1;
-    drawRoundedRectPath(ctx, x, y, s, s, 2.5);
-    ctx.stroke();
-    ctx.fillStyle = '#eab308';
-    ctx.fillRect(cx - 2.8, cy - 2.2, 5.6, 4.4);
-  } else if (buildingId === 'b_barracks_training') {
-    ctx.strokeStyle = '#34d399';
-    ctx.lineWidth = 1.1;
-    drawRoundedRectPath(ctx, x, y, s, s, 2.5);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(cx - 2.8, cy + 1.8);
-    ctx.lineTo(cx, cy - 2.2);
-    ctx.lineTo(cx + 2.8, cy + 1.8);
-    ctx.stroke();
-  } else if (buildingId === 'b_airbase_uav') {
-    ctx.strokeStyle = '#7dd3fc';
-    ctx.lineWidth = 1.1;
-    drawRoundedRectPath(ctx, x, y, s, s, 2.5);
-    ctx.stroke();
-    ctx.fillStyle = '#7dd3fc';
-    ctx.beginPath();
-    ctx.moveTo(cx, cy - 3.2);
-    ctx.lineTo(cx + 3.2, cy + 2.4);
-    ctx.lineTo(cx, cy + 1.0);
-    ctx.lineTo(cx - 3.2, cy + 2.4);
-    ctx.closePath();
-    ctx.fill();
-  } else if (buildingId === 'b_aa_fortress') {
-    ctx.strokeStyle = '#fb7185';
-    ctx.lineWidth = 1.1;
-    drawRoundedRectPath(ctx, x, y, s, s, 2.5);
-    ctx.stroke();
-    ctx.beginPath();
-    ctx.moveTo(cx - 2.6, cy - 2.2);
-    ctx.lineTo(cx + 2.6, cy - 2.2);
-    ctx.lineTo(cx + 2.2, cy + 1.2);
-    ctx.lineTo(cx, cy + 3.1);
-    ctx.lineTo(cx - 2.2, cy + 1.2);
-    ctx.closePath();
-    ctx.fillStyle = '#fb7185';
-    ctx.fill();
-  }
-  ctx.restore();
 }
 
 const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
@@ -251,28 +171,35 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     {
       countries,
       cities,
-      expeditions,
-      countryStrengths,
-      relations,
       playerCountryId,
-      selectedTarget,
-      layerMode,
-      pulses,
-      onSelectTarget,
-      onSelectAdmin1Province,
-      onClickExpedition,
+      playerCountryIsoNumeric,
+      playerFactoryTotal,
+      selectedCountryId,
+      selectedCountryIsoNumeric,
+      selectedProvinceId,
+      mapMode,
+      diplomacyFocusIsoNumeric,
+      onSelectEntity,
       onZoomChange,
+      onViewportChange,
     },
     ref
   ) => {
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
+    const hoverTooltipRef = useRef<HTMLDivElement | null>(null);
+    const hoverDotRef = useRef<HTMLSpanElement | null>(null);
+    const hoverNameRef = useRef<HTMLSpanElement | null>(null);
+    const hoverStatusRef = useRef<HTMLSpanElement | null>(null);
+    const lastHoverIsoRef = useRef<string | null>(null);
+
     const admin1Ref = useRef<Admin1ProvinceShape[]>(getCachedAdmin1Provinces() ?? []);
     const admin1IndexRef = useRef<Admin1SpatialIndex | null>(getCachedAdmin1SpatialIndex());
     const frustumScratchRef = useRef<Admin1ProvinceShape[]>([]);
     const oceanGradCacheRef = useRef<{ w: number; h: number; grad: CanvasGradient } | null>(null);
+    const iso3ToIsoNumCacheRef = useRef<Map<string, string>>(new Map());
 
-    // Precompute real Natural Earth country shapes and cached Path2D once
+    // Precompute Natural Earth 50m country shapes and cached Path2D once
     const worldShapes = useMemo(() => getWorldCountryShapes(), []);
     const shapePaths = useMemo(() => {
       const map = new Map<string, Path2D>();
@@ -292,6 +219,12 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       return map;
     }, [worldShapes]);
 
+    const shapeByIsoNumeric = useMemo(() => {
+      const map = new Map<string, WorldCountryShape>();
+      for (const s of worldShapes) map.set(s.isoNumeric, s);
+      return map;
+    }, [worldShapes]);
+
     const countryById = useMemo(() => {
       const map = new Map<string, CountryData>();
       for (const c of countries) map.set(c.id, c);
@@ -304,13 +237,6 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       return map;
     }, [countries]);
 
-    const cityById = useMemo(() => {
-      const map = new Map<string, CityData>();
-      for (const c of cities) map.set(c.id, c);
-      return map;
-    }, [cities]);
-
-    // Quick lookup from `${countryIso3}|${normalizedName}` -> CityData for linking capitals/captured cities
     const cityByCountryAndName = useMemo(() => {
       const map = new Map<string, CityData>();
       for (const c of cities) {
@@ -319,61 +245,25 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       return map;
     }, [cities]);
 
-    // Pre-project city coordinates once whenever city list updates (eliminates per-frame lonLatToWorld churn)
-    const cityWorldCoords = useMemo(() => {
-      const map = new Map<string, [number, number]>();
-      for (const c of cities) {
-        map.set(c.id, lonLatToWorld(c.lon, c.lat));
-      }
-      return map;
-    }, [cities]);
-
-    // Pre-filter cities that actually have military facilities so Pass 6B iterates only those few cities
-    const militaryFacilityCities = useMemo(() => {
-      const list: { city: CityData; milIds: string[]; wx: number; wy: number; hasRadar: boolean }[] = [];
-      for (const city of cities) {
-        if (!city.buildings || city.buildings.length === 0) continue;
-        const milIds: string[] = [];
-        for (const id of city.buildings) {
-          if (MIL_BUILDING_IDS.has(id) && !milIds.includes(id)) {
-            milIds.push(id);
-          }
-        }
-        if (milIds.length === 0) continue;
-        const [wx, wy] = cityWorldCoords.get(city.id) ?? lonLatToWorld(city.lon, city.lat);
-        list.push({
-          city,
-          milIds,
-          wx,
-          wy,
-          hasRadar: milIds.includes('b_radar_tower'),
-        });
-      }
-      return list;
-    }, [cities, cityWorldCoords]);
-
-    const flagImagesRef = useRef<Map<string, HTMLImageElement>>(new Map());
-    const flagRenderTimerRef = useRef<number | null>(null);
     const baseLayerRef = useRef<{ canvas: HTMLCanvasElement; key: string } | null>(null);
-    const renderedExpeditionBadgesRef = useRef<HitExpeditionBadge[]>([]);
 
-    const [initX, initY] = lonLatToWorld(35, 35);
+    const [initX, initY] = lonLatToWorld(32, 36);
     const cameraRef = useRef<MapCamera>({ x: initX, y: initY, zoom: 1.55 });
     const targetCameraRef = useRef<MapCamera>({ x: initX, y: initY, zoom: 1.55 });
     const viewportRef = useRef({ width: 1280, height: 720 });
-    const lastZoomReportRef = useRef({ zoom: 0, count: -1 });
+    const lastZoomReportRef = useRef(0);
+    const lastVpSentRef = useRef<{
+      minX: number;
+      minY: number;
+      maxX: number;
+      maxY: number;
+      zoom: number;
+    } | null>(null);
     const rafIdRef = useRef<number | null>(null);
     const lastFrameTimeRef = useRef<number>(0);
 
     const activePointersRef = useRef<Map<number, { x: number; y: number }>>(new Map());
-    const dragRef = useRef<{
-      active: boolean;
-      moved: boolean;
-      startX: number;
-      startY: number;
-      lastX: number;
-      lastY: number;
-    }>({
+    const dragRef = useRef({
       active: false,
       moved: false,
       startX: 0,
@@ -386,45 +276,62 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     const propsRef = useRef({
       countries,
       cities,
-      expeditions,
-      countryStrengths,
-      relations,
       playerCountryId,
-      selectedTarget,
-      layerMode,
-      pulses,
+      playerCountryIsoNumeric,
+      playerFactoryTotal,
+      selectedCountryId,
+      selectedCountryIsoNumeric,
+      selectedProvinceId,
+      mapMode,
+      diplomacyFocusIsoNumeric,
       worldShapes,
       shapePaths,
+      shapeByIsoNumeric,
       countryById,
       countryByIso,
-      cityById,
       cityByCountryAndName,
-      cityWorldCoords,
-      militaryFacilityCities,
+      onSelectEntity,
       onZoomChange,
+      onViewportChange,
     });
     propsRef.current = {
       countries,
       cities,
-      expeditions,
-      countryStrengths,
-      relations,
       playerCountryId,
-      selectedTarget,
-      layerMode,
-      pulses,
+      playerCountryIsoNumeric,
+      playerFactoryTotal,
+      selectedCountryId,
+      selectedCountryIsoNumeric,
+      selectedProvinceId,
+      mapMode,
+      diplomacyFocusIsoNumeric,
       worldShapes,
       shapePaths,
+      shapeByIsoNumeric,
       countryById,
       countryByIso,
-      cityById,
       cityByCountryAndName,
-      cityWorldCoords,
-      militaryFacilityCities,
+      onSelectEntity,
       onZoomChange,
+      onViewportChange,
     };
 
     const scheduleRenderRef = useRef<() => void>(() => {});
+
+    const hideHoverTooltip = useCallback(() => {
+      lastHoverIsoRef.current = null;
+      const el = hoverTooltipRef.current;
+      if (el) {
+        el.style.opacity = '0';
+      }
+    }, []);
+
+    // Hide diplomacy hover tooltip immediately whenever leaving diplomacy mode
+    useEffect(() => {
+      if (mapMode !== 'diplomacy') {
+        hideHoverTooltip();
+      }
+    }, [mapMode, hideHoverTooltip]);
 
     // Load global Natural Earth 10m Admin-1 provinces (~4,438 states & provinces worldwide)
     useEffect(() => {
@@ -439,32 +346,6 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         alive = false;
       };
     }, []);
-
-    // Preload offline SVG flags for all countries (debounced into a single redraw)
-    useEffect(() => {
-      const cache = flagImagesRef.current;
-      const scheduleFlagRedraw = () => {
-        if (cameraRef.current.zoom < 2.0) return;
-        if (flagRenderTimerRef.current !== null) return;
-        flagRenderTimerRef.current = window.setTimeout(() => {
-          flagRenderTimerRef.current = null;
-          scheduleRenderRef.current();
-        }, 40);
-      };
-      for (const c of countries) {
-        if (!c.iso2 || cache.has(c.iso2)) continue;
-        const img = new Image();
-        img.onload = scheduleFlagRedraw;
-        img.src = getFlagDataUrl(c.iso2);
-        cache.set(c.iso2, img);
-      }
-      return () => {
-        if (flagRenderTimerRef.current !== null) {
-          window.clearTimeout(flagRenderTimerRef.current);
-          flagRenderTimerRef.current = null;
-        }
-      };
-    }, [countries]);
 
     const applyZoomAtPoint = useCallback(
       (factor: number, pivotScreenX: number, pivotScreenY: number) => {
@@ -506,7 +387,23 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
             {
               x: wx,
               y: wy,
-              zoom: targetZoom ?? Math.max(targetCameraRef.current.zoom, 3.8),
+              zoom: targetZoom ?? Math.max(targetCameraRef.current.zoom, 3.2),
+            },
+            vp
+          );
+          targetCameraRef.current = clamped;
+          if (instant) {
+            cameraRef.current = { ...clamped };
+          }
+          scheduleRenderRef.current();
+        },
+        focusWorldPoint: (wx: number, wy: number, instant = false) => {
+          const vp = viewportRef.current;
+          const clamped = clampCamera(
+            {
+              x: wx,
+              y: wy,
+              zoom: targetCameraRef.current.zoom,
             },
             vp
           );
@@ -517,7 +414,7 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           scheduleRenderRef.current();
         },
         resetView: () => {
-          const [wx, wy] = lonLatToWorld(35, 35);
+          const [wx, wy] = lonLatToWorld(32, 36);
           targetCameraRef.current = clampCamera(
             { x: wx, y: wy, zoom: 1.55 },
             viewportRef.current
@@ -567,9 +464,9 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
 
         let needsMoreFrames = true;
         if (
-          Math.abs(tgt.x - cam.x) < 0.08 &&
-          Math.abs(tgt.y - cam.y) < 0.08 &&
-          Math.abs(tgt.zoom - cam.zoom) < 0.0025
+          Math.abs(tgt.x - cam.x) < 0.25 &&
+          Math.abs(tgt.y - cam.y) < 0.25 &&
+          Math.abs(tgt.zoom - cam.zoom) < 0.008
         ) {
           cam.x = tgt.x;
           cam.y = tgt.y;
@@ -583,22 +480,29 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
 
         const {
           cities: cityList,
-          expeditions: activeExpeditions,
-          countryStrengths: strengthMap,
-          relations: relMap,
           playerCountryId: pId,
-          selectedTarget: selTarget,
-          layerMode: mode,
-          pulses: pulseList,
+          playerCountryIsoNumeric: pIsoNum,
+          playerFactoryTotal: pFactoryTotal,
+          selectedCountryIsoNumeric: selIsoNum,
+          selectedProvinceId: selProvId,
+          mapMode: activeMode,
+          diplomacyFocusIsoNumeric: dipFocusIso,
           worldShapes: shapes,
           shapePaths: sPaths,
           countryById: cById,
           countryByIso: cByIso,
-          cityById: ctById,
           cityByCountryAndName: ctByName,
-          militaryFacilityCities: milCities,
           onZoomChange: notifyZoom,
+          onViewportChange: notifyViewport,
         } = propsRef.current;
+
+        const modeCtx: MapModeColorContext = {
+          mode: activeMode,
+          focusIsoNumeric: dipFocusIso,
+          playerFactoryOverride: pIsoNum
+            ? { countryIsoNumeric: pIsoNum, totalFactories: pFactoryTotal }
+            : undefined,
+        };
 
         const admin1List = admin1Ref.current;
         const admin1Index = admin1IndexRef.current;
@@ -606,7 +510,7 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         ctx.save();
         ctx.scale(dpr, dpr);
 
-        // 1. REALISTIC DEEP OCEAN NAVY (#091426) — cached per viewport resize
+        // 1. DEEP OCEAN NAVY (#091426) — cached radial gradient per viewport size
         let oceanCache = oceanGradCacheRef.current;
         if (!oceanCache || oceanCache.w !== vp.width || oceanCache.h !== vp.height) {
           const oceanGrad = ctx.createRadialGradient(
@@ -631,10 +535,35 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         const toScreenX = (wx: number) => (wx - cam.x) * scale + vp.width * 0.5;
         const toScreenY = (wy: number) => (wy - cam.y) * scale + vp.height * 0.5;
 
+        const [vpMinX, vpMinY] = screenToWorld(0, 0, cam, vp);
+        const [vpMaxX, vpMaxY] = screenToWorld(vp.width, vp.height, cam, vp);
         const [visMinX, visMinY] = screenToWorld(-40, -40, cam, vp);
         const [visMaxX, visMaxY] = screenToWorld(vp.width + 40, vp.height + 40, cam, vp);
 
-        // Subtle War Room latitude/longitude grid lines
+        // Notify minimap viewport imperatively (ZERO React re-renders!)
+        if (notifyViewport) {
+          const prev = lastVpSentRef.current;
+          if (
+            !prev ||
+            Math.abs(prev.minX - vpMinX) > 0.6 ||
+            Math.abs(prev.minY - vpMinY) > 0.6 ||
+            Math.abs(prev.maxX - vpMaxX) > 0.6 ||
+            Math.abs(prev.maxY - vpMaxY) > 0.6 ||
+            Math.abs(prev.zoom - cam.zoom) > 0.01
+          ) {
+            const nextRect = {
+              minX: vpMinX,
+              minY: vpMinY,
+              maxX: vpMaxX,
+              maxY: vpMaxY,
+              zoom: cam.zoom,
+            };
+            lastVpSentRef.current = nextRect;
+            notifyViewport(nextRect);
+          }
+        }
+
+        // Subtle cartographic graticule
         ctx.strokeStyle = 'rgba(56, 189, 248, 0.05)';
         ctx.lineWidth = 1;
         ctx.beginPath();
@@ -656,14 +585,8 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         }
         ctx.stroke();
 
-        // 2. WORLD COUNTRIES BASE LAYER + COASTAL SHORELINE DEPTH
+        // 2. WORLD COUNTRIES BASE LAYER (GPU-blittable offscreen canvas cached per mode & focus)
         const provOpacity = getProvinceOpacity(cam.zoom);
-        const selectedCityId = selTarget?.type === 'city' ? selTarget.id : null;
-        const selectedCityObj = selectedCityId ? ctById.get(selectedCityId) : undefined;
-        const selectedNormKey = selectedCityObj
-          ? `${selectedCityObj.countryId}|${normalizeAdmin1NameKey(selectedCityObj.name)}`
-          : null;
-
         const visibleShapes = shapes.filter(
           (shape) =>
             !(
@@ -679,17 +602,9 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         ctx.scale(scale, scale);
         ctx.lineJoin = 'bevel';
 
-        // Build or reuse GPU-blittable offscreen base world map (rebuilt only when layerMode or colors change)
-        const baseCacheKey =
-          mode === 'political'
-            ? `pol|${pId}`
-            : `${mode}|${pId}|${Array.from(cByIso.values())
-                .map((c) => `${c.id}:${c.stability}:${c.shadowInfluence}:${c.gdp}`)
-                .join(',')}`;
-
+        const baseCacheKey = `${activeMode}|${dipFocusIso}|${pId ?? 'none'}|${pFactoryTotal}|${cByIso.size}`;
         if (!baseLayerRef.current || baseLayerRef.current.key !== baseCacheKey) {
-          const off =
-            baseLayerRef.current?.canvas ?? document.createElement('canvas');
+          const off = baseLayerRef.current?.canvas ?? document.createElement('canvas');
           if (off.width !== WORLD_WIDTH || off.height !== WORLD_HEIGHT) {
             off.width = WORLD_WIDTH;
             off.height = WORLD_HEIGHT;
@@ -698,47 +613,56 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           if (octx) {
             octx.clearRect(0, 0, WORLD_WIDTH, WORLD_HEIGHT);
             octx.lineJoin = 'bevel';
-            // Subtle coastal depth halo
+            // Subtle coastal halo
             octx.strokeStyle = 'rgba(2, 6, 16, 0.55)';
             octx.lineWidth = 2.6;
             for (const shape of shapes) {
               const path = sPaths.get(shape.isoNumeric);
               if (path) octx.stroke(path);
             }
-            // Country fills
+            // Country fills according to active map mode
             for (const shape of shapes) {
               const path = sPaths.get(shape.isoNumeric);
               if (!path) continue;
               const playable = cByIso.get(shape.isoNumeric);
-              octx.fillStyle = resolveCountryFill(shape.baseColor, playable, mode);
+              octx.fillStyle = resolveMapModeFill(
+                shape.isoNumeric,
+                shape.baseColor,
+                playable,
+                modeCtx
+              );
               octx.fill(path);
             }
-            // Crisp national borders baked for fast zoomed-out pan/zoom
+            // Crisp national borders
             octx.lineWidth = 0.85;
             for (const shape of shapes) {
               const path = sPaths.get(shape.isoNumeric);
               if (!path) continue;
               const playable = cByIso.get(shape.isoNumeric);
-              octx.strokeStyle =
-                playable?.id === pId ? 'rgba(56, 189, 248, 0.72)' : 'rgba(8, 13, 24, 0.76)';
+              const isDipFocus = activeMode === 'diplomacy' && shape.isoNumeric === dipFocusIso;
+              octx.strokeStyle = isDipFocus
+                ? 'rgba(191, 219, 254, 0.95)'
+                : playable?.id === pId
+                  ? 'rgba(56, 189, 248, 0.8)'
+                  : 'rgba(8, 13, 24, 0.76)';
               octx.stroke(path);
             }
           }
           baseLayerRef.current = { canvas: off, key: baseCacheKey };
         }
 
-        // Single hardware-accelerated texture blit for base world landmass & coastlines
         ctx.drawImage(baseLayerRef.current.canvas, 0, 0, WORLD_WIDTH, WORLD_HEIGHT);
 
-        // Pass 3A: GLOBAL NATURAL EARTH 10m ADMIN-1 STATES & PROVINCES (Spatial-Grid Viewport Culled!)
-        // Only queries & draws provinces inside the active camera frustum — off-screen continents cost 0 CPU.
+        // 3A. GLOBAL ADMIN-1 PROVINCES & STATES (Spatial-Grid Viewport Culled)
         const visibleAdmin1: Admin1ProvinceShape[] = [];
         let selectedAdmin1: Admin1ProvinceShape | null = null;
+        const iso3Cache = iso3ToIsoNumCacheRef.current;
 
-        if (admin1List.length > 0 && (provOpacity > 0.02 || selectedCityId !== null)) {
+        if (admin1List.length > 0 && (provOpacity > 0.04 || selProvId !== null)) {
           const provStrokeW = Math.min(0.85, Math.max(0.42, 0.34 * Math.sqrt(cam.zoom))) / scale;
           const provBorderStyle = `rgba(11, 17, 30, ${(0.44 * provOpacity).toFixed(3)})`;
-          const minScreenPx = cam.zoom < 3.0 ? 6.0 : 2.8;
+          const minScreenPx = cam.zoom < 3.0 ? 8.0 : 3.2;
+          const drawProvinceFill = provOpacity > 0.22;
 
           const frustumCandidates = admin1Index
             ? queryAdmin1InViewport(
@@ -753,63 +677,55 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
 
           ctx.strokeStyle = provBorderStyle;
           ctx.lineWidth = provStrokeW;
+          if (drawProvinceFill && provOpacity < 0.99) {
+            ctx.globalAlpha = provOpacity;
+          }
 
           for (let i = 0; i < frustumCandidates.length; i++) {
             const prov = frustumCandidates[i];
-            const linkedCity = ctById.get(prov.id) ?? ctByName.get(prov.normKey);
-
-            const isSelectedProv =
-              selectedCityId !== null &&
-              (prov.id === selectedCityId ||
-                (linkedCity !== undefined && linkedCity.id === selectedCityId) ||
-                (selectedNormKey !== null && prov.normKey === selectedNormKey));
-
-            const isCaptured =
-              linkedCity !== undefined && linkedCity.countryId !== prov.countryIso3;
+            const isSelectedProv = selProvId !== null && prov.id === selProvId;
 
             const screenW = (prov.bbox.maxX - prov.bbox.minX) * scale;
             const screenH = (prov.bbox.maxY - prov.bbox.minY) * scale;
-            if (!isSelectedProv && !isCaptured && screenW < minScreenPx && screenH < minScreenPx) {
+            if (!isSelectedProv && screenW < minScreenPx && screenH < minScreenPx) {
               continue;
             }
 
             if (isSelectedProv) {
               selectedAdmin1 = prov;
             }
-            if (provOpacity > 0.02) {
+            if (provOpacity > 0.04) {
               visibleAdmin1.push(prov);
             }
 
             const path = prov.path2d;
             if (!path) continue;
 
-            // Owner country (respects individual province conquest!)
-            const ownerCountryId = linkedCity ? linkedCity.countryId : prov.countryIso3;
-            const ownerCountry = cById.get(ownerCountryId);
-            const rawBaseHex = resolveCountryFill(
-              resolveAdmin1BaseColor(ownerCountryId),
-              ownerCountry,
-              mode
-            );
-
-            if (isCaptured || provOpacity > 0.05) {
-              ctx.fillStyle = applyProvinceShade(rawBaseHex, prov.shadeOffset);
-              if (!isCaptured && provOpacity < 0.99) {
-                ctx.globalAlpha = provOpacity;
-                ctx.fill(path);
-                ctx.globalAlpha = 1;
-              } else {
-                ctx.fill(path);
+            if (drawProvinceFill) {
+              const ownerCountry = cById.get(prov.countryIso3);
+              let rawBaseHex = ownerCountry?.color ?? resolveAdmin1BaseColor(prov.countryIso3);
+              if (activeMode !== 'political') {
+                let isoNum = ownerCountry?.isoNumeric ?? iso3Cache.get(prov.countryIso3);
+                if (!isoNum) {
+                  const hit = pickWorldCountryShape(prov.centerX, prov.centerY, shapes);
+                  isoNum = hit?.isoNumeric ?? prov.countryIso3;
+                  iso3Cache.set(prov.countryIso3, isoNum);
+                }
+                rawBaseHex = resolveMapModeFill(isoNum, rawBaseHex, ownerCountry, modeCtx);
               }
+              ctx.fillStyle = applyProvinceShade(rawBaseHex, prov.shadeOffset);
+              ctx.fill(path);
             }
 
             if (provOpacity > 0.04) {
               ctx.stroke(path);
             }
           }
+
+          ctx.globalAlpha = 1;
         }
 
-        // Pass 3B: Crisp National Borders ON TOP of Admin-1 internal boundaries (only needed when Admin-1 layer is drawn)
+        // 3B. CRISP NATIONAL BORDERS OVER ADMIN-1 INTERNAL LINES
         if (provOpacity > 0.04) {
           const countryBorderW = Math.min(2.1, Math.max(0.95, 0.92 * Math.sqrt(cam.zoom))) / scale;
           let playerShapePath: Path2D | null = null;
@@ -826,30 +742,44 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
             ctx.stroke(path);
           }
 
-          // Subtle Cyber Blue frontier accent on player's sovereign border
           if (playerShapePath) {
-            ctx.strokeStyle = 'rgba(56, 189, 248, 0.42)';
+            ctx.strokeStyle = 'rgba(56, 189, 248, 0.45)';
             ctx.lineWidth = countryBorderW * 1.45;
             ctx.stroke(playerShapePath);
           }
         }
 
-        // Selected Admin-1 Province Highlight in sharp Cyber Blue (#38BDF8)
+        // 3C. SELECTED COUNTRY OR PROVINCE HIGHLIGHT
+        if (selIsoNum) {
+          const selectedCountryPath = sPaths.get(selIsoNum);
+          if (selectedCountryPath) {
+            ctx.fillStyle =
+              activeMode === 'diplomacy'
+                ? 'rgba(191, 219, 254, 0.12)'
+                : 'rgba(56, 189, 248, 0.14)';
+            ctx.fill(selectedCountryPath);
+            ctx.strokeStyle = activeMode === 'diplomacy' ? '#93c5fd' : '#38bdf8';
+            ctx.lineWidth = Math.min(2.4, Math.max(1.3, 1.15 * Math.sqrt(cam.zoom))) / scale;
+            ctx.stroke(selectedCountryPath);
+          }
+        }
+
         if (selectedAdmin1?.path2d) {
-          ctx.fillStyle = 'rgba(56, 189, 248, 0.26)';
+          ctx.fillStyle = 'rgba(56, 189, 248, 0.28)';
           ctx.fill(selectedAdmin1.path2d);
-          ctx.strokeStyle = '#38bdf8';
-          ctx.lineWidth = 2.2 / scale;
+          ctx.strokeStyle = '#7dd3fc';
+          ctx.lineWidth = 2.0 / scale;
           ctx.stroke(selectedAdmin1.path2d);
         }
 
         ctx.restore();
 
-        // 4. COUNTRY NAMES (Zoomed-out strategic atlas view; fades smoothly as Admin-1 labels emerge)
+        // 4. COUNTRY NAMES + THEMATIC MAP MODE OVERLAYS (Strategic atlas view)
         const countryLabelAlpha = Math.max(0, Math.min(1, 1 - provOpacity * 1.15));
         if (countryLabelAlpha > 0.05) {
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
+          const placedThematicBadges: ScreenRect[] = [];
 
           for (const shape of shapes) {
             if (
@@ -866,39 +796,117 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
             const sx = toScreenX(shape.labelX);
             const sy = toScreenY(shape.labelY);
             const playable = cByIso.get(shape.isoNumeric);
-            const fill = resolveCountryFill(shape.baseColor, playable, mode);
+            const fill = resolveMapModeFill(shape.isoNumeric, shape.baseColor, playable, modeCtx);
             const darkBg = isDarkHex(fill);
 
             const fontSize = Math.max(8.5, Math.min(19, Math.round(screenRadius * 0.16)));
+            const showSubBadge =
+              (activeMode === 'population' ||
+                activeMode === 'growth' ||
+                activeMode === 'industry') &&
+              screenRadius >= 34 &&
+              sx > 30 &&
+              sx < vp.width - 30 &&
+              sy > 72 &&
+              sy < vp.height - 30;
+
+            const nameOffsetY = showSubBadge ? -5 : 0;
+
             ctx.save();
-            ctx.translate(sx, sy);
-            ctx.rotate(shape.labelAngle);
+            ctx.translate(sx, sy + nameOffsetY);
+            ctx.rotate(showSubBadge ? 0 : shape.labelAngle);
             ctx.font = `700 ${fontSize}px "Cinzel", Georgia, serif`;
 
             if (darkBg) {
-              ctx.strokeStyle = `rgba(6, 11, 20, ${(0.72 * countryLabelAlpha).toFixed(2)})`;
-              ctx.lineWidth = 2.2;
+              ctx.strokeStyle = `rgba(6, 11, 20, ${(0.76 * countryLabelAlpha).toFixed(2)})`;
+              ctx.lineWidth = 2.4;
               ctx.strokeText(shape.turkishName, 0, 0);
-              ctx.fillStyle = `rgba(241, 245, 249, ${(0.88 * countryLabelAlpha).toFixed(2)})`;
+              ctx.fillStyle = `rgba(241, 245, 249, ${(0.92 * countryLabelAlpha).toFixed(2)})`;
             } else {
-              ctx.strokeStyle = `rgba(248, 250, 252, ${(0.35 * countryLabelAlpha).toFixed(2)})`;
+              ctx.strokeStyle = `rgba(248, 250, 252, ${(0.4 * countryLabelAlpha).toFixed(2)})`;
               ctx.lineWidth = 1.6;
               ctx.strokeText(shape.turkishName, 0, 0);
-              ctx.fillStyle = `rgba(11, 17, 30, ${(0.88 * countryLabelAlpha).toFixed(2)})`;
+              ctx.fillStyle = `rgba(11, 17, 30, ${(0.9 * countryLabelAlpha).toFixed(2)})`;
             }
             ctx.fillText(shape.turkishName, 0, 0);
             ctx.restore();
+
+            // Crisp thematic data chip directly beneath the country name
+            if (showSubBadge) {
+              const metrics = getCountryMetricsByIso(
+                shape.isoNumeric,
+                playable,
+                modeCtx.playerFactoryOverride
+              );
+              const badgeY = sy + Math.max(10, fontSize * 0.72);
+              const badgeH = 15;
+              let badgeW = 46;
+              let badgeText = '';
+              let accentText = '#f8fafc';
+
+              if (activeMode === 'population') {
+                badgeText = formatMapPopulationBadge(metrics.popMillions);
+                badgeW = Math.max(40, badgeText.length * 6.2 + 12);
+                accentText = '#fef08a';
+              } else if (activeMode === 'growth') {
+                badgeText = formatGrowthBadge(metrics.growthPct);
+                badgeW = Math.max(44, badgeText.length * 6.2 + 12);
+                accentText = metrics.growthPct >= 0.1 ? '#86efac' : '#fca5a5';
+              } else {
+                badgeText = String(metrics.factories);
+                badgeW = Math.max(36, badgeText.length * 6.5 + 22);
+                accentText = '#fde68a';
+              }
+
+              const badgeRect: ScreenRect = {
+                x0: sx - badgeW * 0.5 - 2,
+                y0: badgeY - badgeH * 0.5 - 2,
+                x1: sx + badgeW * 0.5 + 2,
+                y1: badgeY + badgeH * 0.5 + 2,
+              };
+
+              let overlaps = false;
+              for (let j = 0; j < placedThematicBadges.length; j++) {
+                if (rectsOverlap(badgeRect, placedThematicBadges[j])) {
+                  overlaps = true;
+                  break;
+                }
+              }
+
+              if (!overlaps) {
+                placedThematicBadges.push(badgeRect);
+                ctx.save();
+                ctx.globalAlpha = countryLabelAlpha * 0.94;
+                drawRoundedRectPath(ctx, sx - badgeW * 0.5, badgeY - badgeH * 0.5, badgeW, badgeH, 4);
+                ctx.fillStyle = 'rgba(7, 13, 25, 0.82)';
+                ctx.fill();
+                ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+                ctx.lineWidth = 0.9;
+                ctx.stroke();
+
+                ctx.font = '700 9.5px "JetBrains Mono", "Manrope", monospace';
+                ctx.fillStyle = accentText;
+                if (activeMode === 'industry') {
+                  drawMiniFactoryIcon(ctx, sx - badgeW * 0.5 + 5, badgeY - 4.5);
+                  ctx.textAlign = 'left';
+                  ctx.fillText(badgeText, sx - badgeW * 0.5 + 16.5, badgeY + 0.5);
+                  ctx.textAlign = 'center';
+                } else {
+                  ctx.fillText(badgeText, sx, badgeY + 0.5);
+                }
+                ctx.restore();
+              }
+            }
           }
         }
 
-        // 5. COLLISION-FREE DYNAMIC GLOBAL ADMIN-1 PROVINCE / CITY LABELS (LOD-capped for 60 FPS)
+        // 5. COLLISION-FREE ADMIN-1 PROVINCE LABELS (LOD-capped for 60 FPS)
         if (provOpacity > 0.16 && visibleAdmin1.length > 0) {
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           const placedLabels: ScreenRect[] = [];
           const baseFontSize = Math.max(9.5, Math.min(12.5, 7.2 + cam.zoom * 0.65));
 
-          // Sort visible frustum candidates descending by area only when > 1 so major provinces claim label space first
           if (visibleAdmin1.length > 1) {
             visibleAdmin1.sort((a, b) => b.area - a.area);
           }
@@ -910,15 +918,13 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
 
             const screenW = (prov.bbox.maxX - prov.bbox.minX) * scale;
             const screenH = (prov.bbox.maxY - prov.bbox.minY) * scale;
-
-            // Only show label when province polygon is wide enough to hold readable typography
             if (!isSel && (screenW < 26 || screenH < 14)) continue;
 
             const sx = toScreenX(prov.centerX);
             const sy = toScreenY(prov.centerY);
             if (sx < 12 || sx > vp.width - 12 || sy < 68 || sy > vp.height - 16) continue;
 
-            const linkedCity = ctById.get(prov.id) ?? ctByName.get(prov.normKey);
+            const linkedCity = ctByName.get(prov.normKey);
             const isCapital = Boolean(linkedCity?.isCapital);
 
             const fontSize = isCapital || isSel ? Math.min(13.5, baseFontSize + 1) : baseFontSize;
@@ -957,290 +963,31 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           }
         }
 
-        // 6. CAPITAL MARKERS (Crisp Matte Gold star pin at mid/close zoom)
-        const visibleCities = cam.zoom >= 1.9 ? getVisibleCitiesForZoom(cityList, cam, vp) : [];
-        for (const marker of visibleCities) {
-          if (!marker.city.isCapital) continue;
-
-          const { screenX: sx, screenY: sy } = marker;
-          ctx.beginPath();
-          ctx.arc(sx, sy - (provOpacity > 0.4 ? 12 : 0), 3.2, 0, Math.PI * 2);
-          ctx.fillStyle = '#eab308';
-          ctx.fill();
-          ctx.lineWidth = 1.2;
-          ctx.strokeStyle = '#0b111e';
-          ctx.stroke();
-        }
-
-        // 6B. STRATEGIC MILITARY FACILITIES ON PROVINCES + RADAR COVERAGE RINGS (Pre-filtered & LOD culled)
-        if (cam.zoom >= 2.15 && milCities.length > 0) {
-          for (let fIdx = 0; fIdx < milCities.length; fIdx++) {
-            const { city, milIds, wx: cwx, wy: cwy, hasRadar } = milCities[fIdx];
-            const csx = toScreenX(cwx);
-            const csy = toScreenY(cwy);
-            if (csx < -120 || csx > vp.width + 120 || csy < -120 || csy > vp.height + 120) continue;
-
-            // Faint Radar Tower early-warning ring for player radar stations
-            if (city.countryId === pId && hasRadar) {
-              const [rx] = lonLatToWorld(city.lon + 9.5, city.lat);
-              const radPx = Math.abs(toScreenX(rx) - csx);
-              ctx.save();
-              ctx.beginPath();
-              ctx.arc(csx, csy, radPx, 0, Math.PI * 2);
-              ctx.strokeStyle = 'rgba(56, 189, 248, 0.18)';
-              ctx.lineWidth = 1.1;
-              ctx.setLineDash([4, 5]);
-              ctx.stroke();
-              ctx.fillStyle = 'rgba(56, 189, 248, 0.03)';
-              ctx.fill();
-              ctx.restore();
-            }
-
-            // Miniature icons row neatly tucked beneath province center
-            const totalW = milIds.length * 13 - 2;
-            const startX = csx - totalW * 0.5 + 5.5;
-            const rowY = csy + 19;
-            for (let m = 0; m < milIds.length; m++) {
-              drawFacilityMiniIcon(ctx, startX + m * 13, rowY, milIds[m]);
-            }
-          }
-        }
-
-        // 7. MODERN AGE 2 ZERO-LAG MILITARY OVERLAY: COUNTRY STRENGTH BADGES + EXPEDITION TRANSIT ARROWS
-        const hitExpeditions: HitExpeditionBadge[] = [];
-
-        // 7A. WORLD ZOOM (zoom < 2.2): CLEAN COUNTRY TOTAL STRENGTH BADGES
-        if (cam.zoom < 2.2) {
-          const placedBadges: ScreenRect[] = [];
-          for (const shape of visibleShapes) {
-            const playable = cByIso.get(shape.isoNumeric);
-            if (!playable) continue;
-            const screenRadius = Math.sqrt(shape.area) * scale;
-            if (playable.id !== pId && screenRadius < 32) continue;
-
-            const sx = toScreenX(shape.labelX);
-            const sy = toScreenY(shape.labelY) + 15;
-            if (sx < 36 || sx > vp.width - 36 || sy < 72 || sy > vp.height - 28) continue;
-
-            const estVal =
-              strengthMap[playable.id] ?? Math.max(20000, Math.round(playable.militaryPower * 2400));
-            if (estVal <= 0 && playable.id !== pId) continue;
-            const label = formatStrengthCompact(estVal);
-            const badgeW = 56;
-            const badgeH = 16;
-            const bx = Math.round(sx - badgeW * 0.5);
-            const by = Math.round(sy - badgeH * 0.5);
-            const rect: ScreenRect = {
-              x0: bx - 3,
-              y0: by - 2,
-              x1: bx + badgeW + 3,
-              y1: by + badgeH + 2,
-            };
-            let overlaps = false;
-            for (const pb of placedBadges) {
-              if (rectsOverlap(rect, pb)) {
-                overlaps = true;
-                break;
-              }
-            }
-            if (overlaps && playable.id !== pId) continue;
-            placedBadges.push(rect);
-
-            const isPlayerC = playable.id === pId;
-            const isWarC = relMap[playable.id]?.status === 'war';
-
-            ctx.save();
-            ctx.fillStyle = isPlayerC
-              ? 'rgba(11, 25, 48, 0.9)'
-              : isWarC
-                ? 'rgba(69, 10, 20, 0.9)'
-                : 'rgba(11, 17, 30, 0.84)';
-            drawRoundedRectPath(ctx, bx, by, badgeW, badgeH, 3);
+        // 6. CAPITAL MARKERS (Subtle Matte Gold pin at mid/close zoom)
+        if (cam.zoom >= 1.9) {
+          const visibleCities = getVisibleCitiesForZoom(cityList, cam, vp);
+          for (const marker of visibleCities) {
+            if (!marker.city.isCapital) continue;
+            const { screenX: sx, screenY: sy } = marker;
+            ctx.beginPath();
+            ctx.arc(sx, sy - (provOpacity > 0.4 ? 12 : 0), 3.2, 0, Math.PI * 2);
+            ctx.fillStyle = '#eab308';
             ctx.fill();
-
-            ctx.strokeStyle = isPlayerC
-              ? '#38bdf8'
-              : isWarC
-                ? '#f43f5e'
-                : 'rgba(148, 163, 184, 0.45)';
-            ctx.lineWidth = isPlayerC || isWarC ? 1.3 : 0.9;
-            drawRoundedRectPath(ctx, bx, by, badgeW, badgeH, 3);
+            ctx.lineWidth = 1.2;
+            ctx.strokeStyle = '#0b111e';
             ctx.stroke();
-
-            const flagImg = flagImagesRef.current.get(playable.iso2);
-            if (flagImg && flagImg.complete && flagImg.naturalWidth > 0) {
-              ctx.drawImage(flagImg, bx + 2, by + 2.5, 16, 11);
-            } else {
-              ctx.fillStyle = playable.color;
-              ctx.fillRect(bx + 2, by + 2.5, 16, 11);
-            }
-
-            ctx.font = '700 9px "JetBrains Mono", monospace';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
-            ctx.fillStyle = isPlayerC ? '#e0f2fe' : isWarC ? '#fecdd3' : '#e2e8f0';
-            ctx.fillText(label, bx + 37, by + 8.5);
-            ctx.restore();
           }
-        }
-
-        // 7B. ACTIVE EXPEDITION TRANSIT & RETURN ARROWS (Zero per-unit pathfinding!)
-        for (const exp of activeExpeditions) {
-          const isReturning = exp.status === 'returning';
-          const fromLon = exp.originLon;
-          const fromLat = exp.originLat;
-          const toLon = exp.targetLon;
-          const toLat = exp.targetLat;
-
-          const [fwx, fwy] = lonLatToWorld(fromLon, fromLat);
-          const [twx, twy] = lonLatToWorld(toLon, toLat);
-          const x0 = toScreenX(fwx);
-          const y0 = toScreenY(fwy);
-          const x2 = toScreenX(twx);
-          const y2 = toScreenY(twy);
-
-          const dist = Math.hypot(x2 - x0, y2 - y0);
-          const lift = Math.min(95, Math.max(22, dist * 0.24));
-          const cx = (x0 + x2) * 0.5;
-          const cy = Math.min(y0, y2) - lift;
-
-          const accent =
-            exp.status === 'awaiting_battle'
-              ? '#fbbf24'
-              : isReturning
-                ? '#34d399'
-                : '#f43f5e';
-
-          ctx.save();
-          // Outer contrast shadow
-          ctx.strokeStyle = 'rgba(2, 6, 16, 0.85)';
-          ctx.lineWidth = 6.2;
-          ctx.lineCap = 'round';
-          ctx.beginPath();
-          ctx.moveTo(x0, y0);
-          ctx.quadraticCurveTo(cx, cy, x2, y2);
-          ctx.stroke();
-
-          // Colored expedition arc
-          ctx.strokeStyle = accent;
-          ctx.lineWidth = 3.2;
-          ctx.setLineDash(exp.status === 'awaiting_battle' ? [] : [9, 6]);
-          ctx.beginPath();
-          ctx.moveTo(x0, y0);
-          ctx.quadraticCurveTo(cx, cy, x2, y2);
-          ctx.stroke();
-          ctx.setLineDash([]);
-
-          // Arrowhead at destination
-          const angle = Math.atan2(y2 - cy, x2 - cx);
-          const headLen = 11;
-          ctx.fillStyle = accent;
-          ctx.beginPath();
-          ctx.moveTo(x2, y2);
-          ctx.lineTo(
-            x2 - headLen * Math.cos(angle - Math.PI / 6),
-            y2 - headLen * Math.sin(angle - Math.PI / 6)
-          );
-          ctx.lineTo(
-            x2 - headLen * Math.cos(angle + Math.PI / 6),
-            y2 - headLen * Math.sin(angle + Math.PI / 6)
-          );
-          ctx.closePath();
-          ctx.fill();
-
-          // Progress marker along curve
-          const progress =
-            exp.status === 'awaiting_battle'
-              ? 0.96
-              : Math.max(
-                  0.1,
-                  Math.min(0.92, 1 - exp.daysRemaining / Math.max(1, exp.totalDays))
-                );
-          const u = 1 - progress;
-          const mx = u * u * x0 + 2 * u * progress * cx + progress * progress * x2;
-          const my = u * u * y0 + 2 * u * progress * cy + progress * progress * y2;
-
-          ctx.beginPath();
-          ctx.arc(mx, my, 5.5, 0, Math.PI * 2);
-          ctx.fillStyle = '#0b111e';
-          ctx.fill();
-          ctx.strokeStyle = accent;
-          ctx.lineWidth = 2.4;
-          ctx.stroke();
-
-          // Clickable status badge at curve midpoint
-          const midX = 0.25 * x0 + 0.5 * cx + 0.25 * x2;
-          const midY = 0.25 * y0 + 0.5 * cy + 0.25 * y2 - 14;
-          const targetName = cById.get(exp.targetCountryId)?.name ?? exp.targetCountryId;
-          const badgeText =
-            exp.status === 'awaiting_battle'
-              ? `SAVAŞ HAZIR · ${targetName}`
-              : isReturning
-                ? `Dönüş · ${exp.daysRemaining}g`
-                : `Sefer · ${exp.daysRemaining}g`;
-
-          ctx.font = '700 10px "JetBrains Mono", monospace';
-          const bw = Math.max(76, ctx.measureText(badgeText).width + 16);
-          const bh = 20;
-          const bx = Math.round(midX - bw * 0.5);
-          const by = Math.round(midY - bh * 0.5);
-
-          ctx.fillStyle = 'rgba(11, 17, 30, 0.94)';
-          drawRoundedRectPath(ctx, bx, by, bw, bh, 4);
-          ctx.fill();
-          ctx.strokeStyle = accent;
-          ctx.lineWidth = 1.4;
-          drawRoundedRectPath(ctx, bx, by, bw, bh, 4);
-          ctx.stroke();
-
-          ctx.fillStyle = exp.status === 'awaiting_battle' ? '#fde047' : '#f8fafc';
-          ctx.textAlign = 'center';
-          ctx.textBaseline = 'middle';
-          ctx.fillText(badgeText, bx + bw * 0.5, by + bh * 0.5 + 0.5);
-          ctx.restore();
-
-          hitExpeditions.push({
-            expeditionId: exp.id,
-            x: bx - 4,
-            y: by - 4,
-            w: bw + 8,
-            h: bh + 8,
-          });
-        }
-        renderedExpeditionBadgesRef.current = hitExpeditions;
-
-        // 8. ACTIVE OPERATION RADAR PULSES
-        let hasActivePulse = false;
-        for (const pulse of pulseList) {
-          const age = now - pulse.createdAt;
-          if (age < 0 || age > pulse.durationMs) continue;
-          hasActivePulse = true;
-          const t = age / pulse.durationMs;
-          const [wx, wy] = lonLatToWorld(pulse.lon, pulse.lat);
-          const sx = toScreenX(wx);
-          const sy = toScreenY(wy);
-          ctx.beginPath();
-          ctx.arc(sx, sy, 8 + t * 44, 0, Math.PI * 2);
-          ctx.strokeStyle = pulse.color;
-          ctx.globalAlpha = 1 - t;
-          ctx.lineWidth = 2.2 * (1 - t * 0.6);
-          ctx.stroke();
-          ctx.globalAlpha = 1;
         }
 
         ctx.restore();
 
         const roundedZoom = Math.round(cam.zoom * 100) / 100;
-        if (
-          notifyZoom &&
-          (Math.abs(lastZoomReportRef.current.zoom - roundedZoom) >= 0.05 ||
-            lastZoomReportRef.current.count !== visibleAdmin1.length)
-        ) {
-          lastZoomReportRef.current = { zoom: roundedZoom, count: visibleAdmin1.length };
-          notifyZoom(roundedZoom, visibleAdmin1.length || visibleCities.length);
+        if (notifyZoom && Math.abs(lastZoomReportRef.current - roundedZoom) >= 0.08) {
+          lastZoomReportRef.current = roundedZoom;
+          notifyZoom(roundedZoom);
         }
 
-        if (needsMoreFrames || hasActivePulse) {
+        if (needsMoreFrames) {
           rafIdRef.current = window.requestAnimationFrame(renderFrame);
         }
       };
@@ -1271,15 +1018,17 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     }, [
       countries,
       cities,
-      expeditions,
-      countryStrengths,
-      relations,
-      selectedTarget,
-      layerMode,
-      pulses,
+      playerCountryId,
+      playerCountryIsoNumeric,
+      playerFactoryTotal,
+      selectedCountryId,
+      selectedCountryIsoNumeric,
+      selectedProvinceId,
+      mapMode,
+      diplomacyFocusIsoNumeric,
     ]);
 
-    // Non-passive wheel listener so zoom prevents page scroll cleanly with zero Chromium warnings
+    // Non-passive wheel listener for silky zoom without page scroll
     useEffect(() => {
       const canvas = canvasRef.current;
       if (!canvas) return;
@@ -1296,7 +1045,11 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     }, [applyZoomAtPoint]);
 
     const handlePointerDown = (e: React.PointerEvent<HTMLCanvasElement>) => {
-      e.currentTarget.setPointerCapture(e.pointerId);
+      try {
+        e.currentTarget.setPointerCapture(e.pointerId);
+      } catch {
+        // Ignore when pointerId is synthetic or already inactive
+      }
       const rect = e.currentTarget.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
@@ -1325,58 +1078,115 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     };
 
     const handlePointerMove = (e: React.PointerEvent<HTMLCanvasElement>) => {
-      if (!activePointersRef.current.has(e.pointerId)) return;
       const rect = e.currentTarget.getBoundingClientRect();
       const x = e.clientX - rect.left;
       const y = e.clientY - rect.top;
-      activePointersRef.current.set(e.pointerId, { x, y });
 
-      const vp = viewportRef.current;
+      if (activePointersRef.current.has(e.pointerId)) {
+        activePointersRef.current.set(e.pointerId, { x, y });
+      }
 
       if (activePointersRef.current.size === 2 && pinchRef.current) {
+        hideHoverTooltip();
         const pts = Array.from(activePointersRef.current.values());
         const dist = Math.hypot(pts[1].x - pts[0].x, pts[1].y - pts[0].y);
         const midX = (pts[0].x + pts[1].x) * 0.5;
         const midY = (pts[0].y + pts[1].y) * 0.5;
         const desiredZoom = pinchRef.current.initialZoom * (dist / pinchRef.current.initialDist);
-        const factor = desiredZoom / targetCameraRef.current.zoom;
+        const factor = desiredZoom / Math.max(0.01, targetCameraRef.current.zoom);
         applyZoomAtPoint(factor, midX, midY);
+        dragRef.current.moved = true;
         return;
       }
 
       if (dragRef.current.active) {
         const dx = x - dragRef.current.lastX;
         const dy = y - dragRef.current.lastY;
+        if (Math.hypot(x - dragRef.current.startX, y - dragRef.current.startY) > 6) {
+          dragRef.current.moved = true;
+          hideHoverTooltip();
+        }
         dragRef.current.lastX = x;
         dragRef.current.lastY = y;
 
-        if (Math.hypot(x - dragRef.current.startX, y - dragRef.current.startY) > 6) {
-          dragRef.current.moved = true;
-        }
-
+        const vp = viewportRef.current;
+        const cur = targetCameraRef.current;
         const baseScale = Math.max(vp.width / WORLD_WIDTH, vp.height / WORLD_HEIGHT);
-        const scale = baseScale * targetCameraRef.current.zoom;
-
+        const scale = baseScale * cur.zoom;
         targetCameraRef.current = clampCamera(
           {
-            x: targetCameraRef.current.x - dx / scale,
-            y: targetCameraRef.current.y - dy / scale,
-            zoom: targetCameraRef.current.zoom,
+            x: cur.x - dx / scale,
+            y: cur.y - dy / scale,
+            zoom: cur.zoom,
           },
           vp
         );
         scheduleRenderRef.current();
+        return;
+      }
+
+      // Zero-lag Diplomacy hover tooltip (pure DOM ref mutation, 0 React re-renders!)
+      const {
+        mapMode: activeMode,
+        diplomacyFocusIsoNumeric: dipFocusIso,
+        worldShapes: shapes,
+        countryByIso: cByIso,
+      } = propsRef.current;
+
+      if (activeMode !== 'diplomacy') return;
+
+      const tooltipEl = hoverTooltipRef.current;
+      if (!tooltipEl) return;
+
+      const [wx, wy] = screenToWorld(x, y, cameraRef.current, viewportRef.current);
+      const hitShape = pickWorldCountryShape(wx, wy, shapes);
+      if (!hitShape) {
+        hideHoverTooltip();
+        return;
+      }
+
+      const clampedX = Math.min(Math.max(12, x + 16), Math.max(12, rect.width - 230));
+      const clampedY = Math.min(Math.max(66, y - 34), Math.max(66, rect.height - 44));
+      tooltipEl.style.transform = `translate3d(${Math.round(clampedX)}px, ${Math.round(clampedY)}px, 0)`;
+      tooltipEl.style.opacity = '1';
+
+      const cacheKey = `${dipFocusIso}|${hitShape.isoNumeric}`;
+      if (lastHoverIsoRef.current !== cacheKey) {
+        lastHoverIsoRef.current = cacheKey;
+        const playable = cByIso.get(hitShape.isoNumeric);
+        const displayName = playable?.name ?? formatTurkishTitleCase(hitShape.turkishName);
+        const rel = getDiplomaticRelation(dipFocusIso, hitShape.isoNumeric);
+
+        if (hoverDotRef.current) {
+          hoverDotRef.current.style.backgroundColor = rel.color;
+        }
+        if (hoverNameRef.current) {
+          hoverNameRef.current.textContent = displayName;
+        }
+        if (hoverStatusRef.current) {
+          hoverStatusRef.current.textContent = rel.isFocus
+            ? 'Seçili Ülke'
+            : `${rel.score >= 0 ? '+' : ''}${rel.score} ${rel.statusLabel}`;
+          hoverStatusRef.current.style.color = rel.isFocus
+            ? '#93c5fd'
+            : rel.score >= 50
+              ? '#86efac'
+              : rel.score >= 10
+                ? '#5eead4'
+                : rel.score >= -10
+                  ? '#cbd5e1'
+                  : '#fca5a5';
+        }
       }
     };
 
     const handlePointerUp = (e: React.PointerEvent<HTMLCanvasElement>) => {
-      const rect = e.currentTarget.getBoundingClientRect();
-      const x = e.clientX - rect.left;
-      const y = e.clientY - rect.top;
-
       const wasClick = dragRef.current.active && !dragRef.current.moved;
-      activePointersRef.current.delete(e.pointerId);
+      const rect = e.currentTarget.getBoundingClientRect();
+      const clickX = e.clientX - rect.left;
+      const clickY = e.clientY - rect.top;
 
+      activePointersRef.current.delete(e.pointerId);
       if (activePointersRef.current.size < 2) {
         pinchRef.current = null;
       }
@@ -1388,62 +1198,119 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
 
       const cam = cameraRef.current;
       const vp = viewportRef.current;
-      const [wx, wy] = screenToWorld(x, y, cam, vp);
+      const [wx, wy] = screenToWorld(clickX, clickY, cam, vp);
+      const {
+        worldShapes: shapes,
+        countryById: cById,
+        countryByIso: cByIso,
+        onSelectEntity: emitSelect,
+      } = propsRef.current;
 
-      // 1. Click on an active expedition badge opens Pre-Battle or shows expedition status
-      if (onClickExpedition) {
-        for (let i = renderedExpeditionBadgesRef.current.length - 1; i >= 0; i--) {
-          const b = renderedExpeditionBadgesRef.current[i];
-          if (x >= b.x && x <= b.x + b.w && y >= b.y && y <= b.y + b.h) {
-            onClickExpedition(b.expeditionId);
-            return;
-          }
-        }
-      }
+      const provOpacity = getProvinceOpacity(cam.zoom);
+      const admin1List = admin1Ref.current;
+      const admin1Index = admin1IndexRef.current;
 
-      // 2. O(1)-cell spatial-indexed hit-test across ALL 4,438 global Natural Earth Admin-1 provinces!
-      const hitAdmin1 = pickAdmin1Province(wx, wy, admin1Ref.current, admin1IndexRef.current);
-      if (hitAdmin1) {
-        onSelectAdmin1Province(hitAdmin1);
-        return;
-      }
+      // 1. If zoomed into province level, pick Admin-1 province first
+      if (provOpacity > 0.1 && admin1List.length > 0) {
+        const hitProv = pickAdmin1Province(wx, wy, admin1List, admin1Index);
+        if (hitProv) {
+          const hitShape = pickWorldCountryShape(wx, wy, shapes);
+          const matchedCountry =
+            cById.get(hitProv.countryIso3) ??
+            (hitShape ? cByIso.get(hitShape.isoNumeric) : undefined) ??
+            createFallbackCountry({
+              id: hitProv.countryIso3,
+              iso2: hitProv.countryIso2,
+              isoNumeric: hitShape?.isoNumeric ?? hitProv.countryIso3,
+              name: hitProv.countryName,
+              color: hitShape?.baseColor ?? resolveAdmin1BaseColor(hitProv.countryIso3),
+              lon: hitProv.lon,
+              lat: hitProv.lat,
+            });
 
-      // 3. Fallback: pick world country shape & select capital if playable
-      const hitShape = pickWorldCountryShape(wx, wy, worldShapes);
-      if (hitShape) {
-        const playable = countryByIso.get(hitShape.isoNumeric);
-        if (playable) {
-          if (cityById.has(playable.capitalId)) {
-            onSelectTarget({ type: 'city', id: playable.capitalId });
-          } else {
-            onSelectTarget({ type: 'country', id: playable.id });
-          }
+          emitSelect({
+            country: matchedCountry,
+            province: {
+              id: hitProv.id,
+              name: hitProv.name,
+              countryIso3: hitProv.countryIso3,
+              lon: hitProv.lon,
+              lat: hitProv.lat,
+            },
+          });
           return;
         }
       }
 
-      onSelectTarget(null);
+      // 2. Otherwise pick World Country Shape
+      const hitShape = pickWorldCountryShape(wx, wy, shapes);
+      if (hitShape) {
+        const playable = cByIso.get(hitShape.isoNumeric);
+        if (playable) {
+          emitSelect({ country: playable, province: null });
+          return;
+        }
+        const [lon, lat] = worldToLonLat(hitShape.labelX, hitShape.labelY);
+        const fallback = createFallbackCountry({
+          id: `ISO_${hitShape.isoNumeric}`,
+          iso2: '',
+          isoNumeric: hitShape.isoNumeric,
+          name: formatTurkishTitleCase(hitShape.turkishName),
+          color: hitShape.baseColor,
+          lon,
+          lat,
+        });
+        emitSelect({ country: fallback, province: null });
+        return;
+      }
+
+      // 3. Ocean click clears selection
+      emitSelect(null);
+    };
+
+    const handlePointerCancel = (e: React.PointerEvent<HTMLCanvasElement>) => {
+      activePointersRef.current.delete(e.pointerId);
+      if (activePointersRef.current.size < 2) pinchRef.current = null;
+      if (activePointersRef.current.size === 0) dragRef.current.active = false;
+      hideHoverTooltip();
     };
 
     return (
       <div
         ref={containerRef}
-        className="relative h-full w-full overflow-hidden touch-none select-none bg-[#091426]"
+        className="relative h-full w-full overflow-hidden bg-[#091426]"
       >
         <canvas
           ref={canvasRef}
-          data-testid="world-map-canvas"
           onPointerDown={handlePointerDown}
           onPointerMove={handlePointerMove}
           onPointerUp={handlePointerUp}
-          onPointerCancel={handlePointerUp}
-          aria-label="Küresel Eyalet ve Şehir Bazlı 2D Siyasi Dünya Haritası"
-          className="block h-full w-full cursor-grab active:cursor-grabbing"
+          onPointerCancel={handlePointerCancel}
+          onPointerLeave={hideHoverTooltip}
+          className="block h-full w-full cursor-grab touch-none active:cursor-grabbing"
+          aria-label="İnteraktif Dünya Haritası"
         />
+
+        {/* Zero-lag Diplomacy hover tooltip (updated imperatively via refs) */}
+        <div
+          ref={hoverTooltipRef}
+          data-testid="diplomacy-hover-tooltip"
+          className="pointer-events-none fixed top-0 left-0 z-30 flex items-center gap-2 rounded-lg border border-slate-400/25 bg-[#08101f]/92 px-2.5 py-1.5 text-xs shadow-xl backdrop-blur-md transition-opacity duration-75"
+          style={{ opacity: 0 }}
+        >
+          <span
+            ref={hoverDotRef}
+            className="h-2.5 w-2.5 shrink-0 rounded-full ring-1 ring-white/30"
+          />
+          <span ref={hoverNameRef} className="font-semibold text-slate-100" />
+          <span className="text-slate-500">·</span>
+          <span ref={hoverStatusRef} className="font-mono-num font-semibold" />
+        </div>
       </div>
     );
   }
 );
 
 WorldMapCanvasInner.displayName = 'WorldMapCanvas';
+
 export const WorldMapCanvas = React.memo(WorldMapCanvasInner);

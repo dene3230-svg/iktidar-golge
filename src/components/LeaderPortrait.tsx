@@ -210,6 +210,7 @@ export const LeaderPortrait: React.FC<LeaderPortraitProps> = React.memo(
           referrerPolicy="no-referrer"
           loading={loading}
           decoding="async"
+          onError={() => setReadySrc(null)}
           className="h-full w-full object-cover object-top"
         />
         <div className="pointer-events-none absolute inset-0 shadow-[inset_0_0_16px_rgba(0,0,0,0.52)]" />

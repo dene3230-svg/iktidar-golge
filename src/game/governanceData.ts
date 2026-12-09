@@ -1,1415 +1,1631 @@
-import type {
-  CountryData,
-  GovernanceLawCategory,
-  GovernanceLawDef,
-  MinistryDepartmentDef,
-  MinistryId,
-  NationalIndices,
-  ParliamentPartySeat,
-} from '../types/game';
+import type { CountryData } from '../types/game';
 
-export const GOVERNANCE_LAW_CATEGORIES: GovernanceLawCategory[] = [
-  'Ekonomi & Vergi',
-  'İç Güvenlik & Adalet',
-  'Basın & Dijital Medya',
-  'Sosyal Politikalar',
-  'Dış Politika & Göç',
-  'Savunma & Teknoloji',
-];
+export type PartyRole = 'ruling' | 'alliance' | 'main-opposition' | 'opposition' | 'other';
 
-/**
- * 40 realistic laws & state policies across 6 legislative categories.
- * - `decree`: Presidential Decree / Administrative Decision (direct enactment)
- * - `parliament`: Parliamentary Statute (TBMM 301/600 simple majority vote)
- * - `constitutional`: Constitutional Amendment (TBMM 360/600 referendum / 400/600 direct)
- */
-export const GOVERNANCE_LAWS: GovernanceLawDef[] = [
-  // ==================== 1. EKONOMİ & VERGİ (7) ====================
-  {
-    id: 'gov_tax_reform_package',
-    name: 'Yeni Vergi Reformu ve Kurumlar Paketi',
-    category: 'Ekonomi & Vergi',
-    method: 'parliament',
-    costTreasury: 20,
-    costBureaucracy: 12,
-    description:
-      'Büyük ölçekli holding ve finans kuruluşlarına asgari kurumlar vergisi getirir, kayıt dışı ticarete ağır yaptırım uygular.',
-    effects: {
-      treasuryDelta: 140,
-      inflationDelta: -1.4,
-      supportDelta: -3,
-      polarizationDelta: 2,
-      monthlyTreasury: 28,
-    },
-    stance: { ruling: 0.92, coalition: 0.85, mainOpposition: -0.45, nationalist: 0.15, minorOpposition: -0.3 },
-  },
-  {
-    id: 'gov_severance_fund',
-    name: 'Kıdem Tazminatı Fonu Kanunu',
-    category: 'Ekonomi & Vergi',
-    method: 'parliament',
-    costTreasury: 45,
-    costBureaucracy: 16,
-    description:
-      'Kıdem tazminatını bireysel fon havuzunda toplar; uzun vadede ulusal tasarruf oranını artırırken sendikal tepki doğurabilir.',
-    effects: {
-      treasuryDelta: 110,
-      unemploymentDelta: -0.6,
-      supportDelta: -6,
-      polarizationDelta: 7,
-      monthlyTreasury: 22,
-    },
-    stance: { ruling: 0.78, coalition: 0.55, mainOpposition: -0.82, nationalist: -0.35, minorOpposition: -0.65 },
-  },
-  {
-    id: 'gov_sme_export_shield',
-    name: 'KOBİ ve İhracat Kredi Kalkanı Kararnamesi',
-    category: 'Ekonomi & Vergi',
-    method: 'decree',
-    costTreasury: 95,
-    costBureaucracy: 8,
-    description:
-      'İhracatçı KOBİ ve sanayicilere düşük faizli Eximbank ve KGF kredi dilimi açarak üretim çarklarını destekler.',
-    effects: {
-      unemploymentDelta: -1.1,
-      supportDelta: 4,
-      stabilityDelta: 3,
-      monthlyTreasury: 14,
-    },
-    stance: { ruling: 0.96, coalition: 0.92, mainOpposition: 0.65, nationalist: 0.75, minorOpposition: 0.55 },
-  },
-  {
-    id: 'gov_crypto_digital_tax',
-    name: 'Dijital Hizmet ve Kripto Varlık Vergi Yasası',
-    category: 'Ekonomi & Vergi',
-    method: 'parliament',
-    costTreasury: 15,
-    costBureaucracy: 10,
-    description:
-      'Küresel teknoloji devlerinin reklam gelirleri ve kripto borsası işlem hacimleri üzerinden doğrudan devlet payı tahsil eder.',
-    effects: {
-      treasuryDelta: 90,
-      supportDelta: -2,
-      monthlyTreasury: 19,
-    },
-    stance: { ruling: 0.9, coalition: 0.86, mainOpposition: 0.35, nationalist: 0.45, minorOpposition: -0.1 },
-  },
-  {
-    id: 'gov_price_control_board',
-    name: 'Enflasyonla Mücadele ve Fahiş Fiyat Denetimi',
-    category: 'Ekonomi & Vergi',
-    method: 'decree',
-    costTreasury: 40,
-    costBureaucracy: 10,
-    description:
-      'Zincir marketler ve gıda tedarik zincirinde anlık dijital fiyat denetimi ve stokçuluğa ağır idari para cezası getirir.',
-    effects: {
-      inflationDelta: -2.6,
-      supportDelta: 5,
-      stabilityDelta: 2,
-      polarizationDelta: -2,
-    },
-    stance: { ruling: 0.95, coalition: 0.9, mainOpposition: 0.4, nationalist: 0.5, minorOpposition: 0.3 },
-  },
-  {
-    id: 'gov_sovereign_wealth_act',
-    name: 'Stratejik Varlık Fonu ve Kamu İhale Revizyonu',
-    category: 'Ekonomi & Vergi',
-    method: 'parliament',
-    costTreasury: 60,
-    costBureaucracy: 14,
-    description:
-      'Kamu enerji, maden ve liman varlıklarını tek stratejik fon altında yeniden yapılandırarak uluslararası finansman çeker.',
-    effects: {
-      treasuryDelta: 185,
-      shadowDelta: 4,
-      polarizationDelta: 4,
-      monthlyTreasury: 16,
-    },
-    stance: { ruling: 0.88, coalition: 0.8, mainOpposition: -0.75, nationalist: -0.4, minorOpposition: -0.6 },
-  },
-  {
-    id: 'gov_regional_tax_free_zones',
-    name: 'Anadolu ve Liman Serbest Üretim Bölgeleri',
-    category: 'Ekonomi & Vergi',
-    method: 'decree',
-    costTreasury: 120,
-    costBureaucracy: 9,
-    description:
-      'Doğu ve İç Anadolu sanayi koridorlarında 5 yıl vergi muafiyeti sağlayarak yeni fabrika yatırımlarını hızlandırır.',
-    effects: {
-      unemploymentDelta: -1.4,
-      stabilityDelta: 3,
-      supportDelta: 3,
-      monthlyTreasury: 18,
-    },
-    stance: { ruling: 0.95, coalition: 0.9, mainOpposition: 0.5, nationalist: 0.65, minorOpposition: 0.45 },
-  },
+export interface PoliticalPartyData {
+  id: string;
+  name: string;
+  shortName: string;
+  color: string;
+  seats: number;
+  leader: string;
+  role: PartyRole;
+  roleLabel: string;
+  logoUrl?: string;
+  wikiTitle?: string;
+  detailNote?: string;
+}
 
-  // ==================== 2. İÇ GÜVENLİK & ADALET (7) ====================
-  {
-    id: 'gov_ohal_declaration',
-    name: 'Olağanüstü Hal (OHAL) İlanı',
-    category: 'İç Güvenlik & Adalet',
-    method: 'parliament',
-    costTreasury: 65,
-    costBureaucracy: 20,
-    description:
-      'Kritik güvenlik tehdidine karşı yürütmeye geniş yetki tanır; iç güvenliği hızla artırır ancak kutuplaşmayı ve dış baskıyı yükseltir.',
-    effects: {
-      securityDelta: 16,
-      stabilityDelta: 8,
-      shadowDelta: 12,
-      polarizationDelta: 14,
-      supportDelta: -7,
-      diplomacyDelta: -8,
-    },
-    stance: { ruling: 0.84, coalition: 0.88, mainOpposition: -0.95, nationalist: -0.2, minorOpposition: -0.85 },
-  },
-  {
-    id: 'gov_judicial_reform_package',
-    name: '9. Yargı Reformu ve Hızlı Mahkeme Paketi',
-    category: 'İç Güvenlik & Adalet',
-    method: 'parliament',
-    costTreasury: 55,
-    costBureaucracy: 14,
-    description:
-      'Yargı süreçlerini hızlandırır, ticari ihtisas mahkemelerini genişletir ve yargı bağımsızlığına ilişkin kurumsal güvenceler ekler.',
-    effects: {
-      stabilityDelta: 6,
-      securityDelta: 5,
-      supportDelta: 4,
-      polarizationDelta: -6,
-      diplomacyDelta: 5,
-    },
-    stance: { ruling: 0.86, coalition: 0.72, mainOpposition: 0.45, nationalist: 0.55, minorOpposition: 0.4 },
-  },
-  {
-    id: 'gov_counter_terror_law',
-    name: 'Terörle Mücadele ve İç Güvenlik Kanunu',
-    category: 'İç Güvenlik & Adalet',
-    method: 'parliament',
-    costTreasury: 75,
-    costBureaucracy: 15,
-    description:
-      'Emniyet ve Jandarma birimlerine dijital takip, mali kaynak dondurma ve sınır içi operasyonlarda geniş koordinasyon yetkisi verir.',
-    effects: {
-      securityDelta: 12,
-      stabilityDelta: 5,
-      shadowDelta: 5,
-      polarizationDelta: 3,
-      monthlyStability: 1,
-    },
-    stance: { ruling: 0.96, coalition: 0.98, mainOpposition: 0.15, nationalist: 0.85, minorOpposition: -0.75 },
-  },
-  {
-    id: 'gov_organized_crime_act',
-    name: 'Organize Suçlar ve Kara Para Müsadere Yasası',
-    category: 'İç Güvenlik & Adalet',
-    method: 'parliament',
-    costTreasury: 40,
-    costBureaucracy: 12,
-    description:
-      'Suç örgütlerinin tüm mal varlıklarına mahkeme kararıyla anında el konulmasını ve Hazineye aktarılmasını sağlar.',
-    effects: {
-      securityDelta: 10,
-      treasuryDelta: 130,
-      supportDelta: 6,
-      polarizationDelta: -3,
-    },
-    stance: { ruling: 0.94, coalition: 0.92, mainOpposition: 0.78, nationalist: 0.88, minorOpposition: 0.6 },
-  },
-  {
-    id: 'gov_penal_code_revision',
-    name: 'İnfaz Düzenlemesi ve Ceza Kanunu Revizyonu',
-    category: 'İç Güvenlik & Adalet',
-    method: 'parliament',
-    costTreasury: 35,
-    costBureaucracy: 12,
-    description:
-      'Katalog suçlarda cezasızlık algısını ortadan kaldıran yeni infaz rejimi ve elektronik kelepçe takip sistemini yürürlüğe koyar.',
-    effects: {
-      securityDelta: 8,
-      supportDelta: 5,
-      stabilityDelta: 3,
-    },
-    stance: { ruling: 0.9, coalition: 0.86, mainOpposition: 0.35, nationalist: 0.65, minorOpposition: 0.1 },
-  },
-  {
-    id: 'gov_cyber_security_agency',
-    name: 'Ulusal Siber Güvenlik Teşkilatı Kararnamesi',
-    category: 'İç Güvenlik & Adalet',
-    method: 'decree',
-    costTreasury: 85,
-    costBureaucracy: 10,
-    description:
-      'Kritik enerji, bankacılık ve savunma altyapısını dış siber saldırılara karşı koruyan bağımsız siber kalkan teşkilatı kurar.',
-    effects: {
-      securityDelta: 7,
-      techDelta: 6,
-      shadowDelta: 5,
-    },
-    stance: { ruling: 0.95, coalition: 0.95, mainOpposition: 0.65, nationalist: 0.75, minorOpposition: 0.5 },
-  },
-  {
-    id: 'gov_constitutional_amendment',
-    name: 'Yeni Anayasa ve Yönetim Sistemi Değişikliği',
-    category: 'İç Güvenlik & Adalet',
-    method: 'constitutional',
-    requiredThresholdRatio: 0.6, // 360/600 referendum, 400/600 direct!
-    costTreasury: 150,
-    costBureaucracy: 35,
-    description:
-      'Devletin kurumsal mimarisini yeniden tanımlayan köklü anayasa paketi. TBMM\'de en az 360 (referandum) veya 400 (doğrudan kabul) nitelikli çoğunluk gerektirir.',
-    effects: {
-      stabilityDelta: 12,
-      shadowDelta: 10,
-      supportDelta: 6,
-      polarizationDelta: 9,
-      monthlyStability: 2,
-    },
-    stance: { ruling: 0.96, coalition: 0.9, mainOpposition: -0.85, nationalist: -0.68, minorOpposition: -0.65 },
-  },
+export interface MinisterFocusPolicy {
+  id: string;
+  label: string;
+  effect: string;
+}
 
-  // ==================== 3. BASIN & DİJİTAL MEDYA (6) ====================
-  {
-    id: 'gov_disinformation_law',
-    name: 'Dijital Medya ve Dezenformasyon Yasası',
-    category: 'Basın & Dijital Medya',
-    method: 'parliament',
-    costTreasury: 30,
-    costBureaucracy: 14,
-    description:
-      'Sosyal medyada manipülatif ve yalan haber yayan organize hesaplara yaptırım getirir; kriz anlarında bilgi kirliliğini sınırlar.',
-    effects: {
-      securityDelta: 6,
-      shadowDelta: 9,
-      stabilityDelta: 4,
-      polarizationDelta: 7,
-      supportDelta: -4,
-    },
-    stance: { ruling: 0.9, coalition: 0.88, mainOpposition: -0.9, nationalist: -0.55, minorOpposition: -0.82 },
-  },
-  {
-    id: 'gov_social_media_rep_act',
-    name: 'Sosyal Medya Yerel Temsilcilik ve Veri Kanunu',
-    category: 'Basın & Dijital Medya',
-    method: 'parliament',
-    costTreasury: 25,
-    costBureaucracy: 10,
-    description:
-      'Küresel platformlara ülke içi veri merkezi açma ve hukuki temsilci bulundurma şartı getirir; uymayanlara bant daraltma uygular.',
-    effects: {
-      shadowDelta: 7,
-      treasuryDelta: 45,
-      polarizationDelta: 5,
-      diplomacyDelta: -3,
-    },
-    stance: { ruling: 0.88, coalition: 0.84, mainOpposition: -0.62, nationalist: -0.1, minorOpposition: -0.55 },
-  },
-  {
-    id: 'gov_public_broadcast_reform',
-    name: 'Kamu Yayıncılığı ve RTÜK Özerklik Reformu',
-    category: 'Basın & Dijital Medya',
-    method: 'parliament',
-    costTreasury: 40,
-    costBureaucracy: 12,
-    description:
-      'Kamu medya kuruluşlarında çoğulcu temsil ilkesini güçlendirir ve kutuplaşmayı azaltarak uluslararası basın güvenini artırır.',
-    effects: {
-      polarizationDelta: -9,
-      supportDelta: 5,
-      diplomacyDelta: 6,
-      shadowDelta: -4,
-    },
-    stance: { ruling: 0.52, coalition: 0.35, mainOpposition: 0.92, nationalist: 0.7, minorOpposition: 0.88 },
-  },
-  {
-    id: 'gov_press_freedom_charter',
-    name: 'Basın Özgürlüğü ve Akreditasyon Güvencesi',
-    category: 'Basın & Dijital Medya',
-    method: 'decree',
-    costTreasury: 25,
-    costBureaucracy: 8,
-    description:
-      'Yerel gazetecilere ve bağımsız basın kuruluşlarına resmi ilan ve şeffaf akreditasyon desteği sağlar.',
-    effects: {
-      polarizationDelta: -6,
-      supportDelta: 4,
-      diplomacyDelta: 4,
-      shadowDelta: -3,
-    },
-    stance: { ruling: 0.6, coalition: 0.45, mainOpposition: 0.95, nationalist: 0.72, minorOpposition: 0.9 },
-  },
-  {
-    id: 'gov_ai_data_sovereignty',
-    name: 'Yapay Zeka ve Ulusal Veri Egemenliği Kanunu',
-    category: 'Basın & Dijital Medya',
-    method: 'parliament',
-    costTreasury: 90,
-    costBureaucracy: 12,
-    description:
-      'Yerli büyük dil modelleri, kamusal bulut altyapısı ve yapay zeka etik denetim kurulunu yasal zemine kavuşturur.',
-    effects: {
-      techDelta: 9,
-      securityDelta: 4,
-      treasuryDelta: -30,
-      monthlyTreasury: 12,
-    },
-    stance: { ruling: 0.92, coalition: 0.85, mainOpposition: 0.75, nationalist: 0.8, minorOpposition: 0.7 },
-  },
-  {
-    id: 'gov_digital_id_egov',
-    name: 'Biyometrik Dijital Kimlik ve e-Devlet 2.0',
-    category: 'Basın & Dijital Medya',
-    method: 'decree',
-    costTreasury: 65,
-    costBureaucracy: 9,
-    description:
-      'Tüm kamu işlemlerini tek güvenli dijital kimlik altında toplayarak bürokrasiyi hızlandırır ve dolandırıcılığı azaltır.',
-    effects: {
-      securityDelta: 5,
-      stabilityDelta: 3,
-      techDelta: 4,
-      monthlyTreasury: 10,
-    },
-    stance: { ruling: 0.94, coalition: 0.9, mainOpposition: 0.6, nationalist: 0.7, minorOpposition: 0.5 },
-  },
+export interface MinisterCandidate {
+  id: string;
+  name: string;
+  background: string;
+  bonusText: string;
+  portraitUrl?: string;
+  wikiTitle?: string;
+}
 
-  // ==================== 4. SOSYAL POLİTİKALAR (7) ====================
-  {
-    id: 'gov_social_housing_drive',
-    name: '500 Bin Sosyal Konut Seferberliği Kanunu',
-    category: 'Sosyal Politikalar',
-    method: 'parliament',
-    costTreasury: 180,
-    costBureaucracy: 14,
-    description:
-      'Dar gelirli aileler ve gençler için uzun vadeli, depreme dayanıklı sosyal konut ve kentsel dönüşüm hamlesi başlatır.',
-    effects: {
-      supportDelta: 9,
-      stabilityDelta: 6,
-      unemploymentDelta: -1.5,
-      polarizationDelta: -5,
-      monthlyTreasury: -12,
-    },
-    stance: { ruling: 0.96, coalition: 0.94, mainOpposition: 0.72, nationalist: 0.8, minorOpposition: 0.7 },
-  },
-  {
-    id: 'gov_minimum_wage_pension',
-    name: 'Asgari Ücret ve Emekli Maaş İyileştirmesi',
-    category: 'Sosyal Politikalar',
-    method: 'decree',
-    costTreasury: 165,
-    costBureaucracy: 10,
-    description:
-      'Çalışanların ve emeklilerin alım gücünü yükselten ara zam paketi; halk desteğini hızla artırırken enflasyon baskısı yaratabilir.',
-    effects: {
-      supportDelta: 10,
-      stabilityDelta: 4,
-      inflationDelta: 2.2,
-      polarizationDelta: -4,
-      monthlyTreasury: -18,
-    },
-    stance: { ruling: 0.95, coalition: 0.92, mainOpposition: 0.85, nationalist: 0.85, minorOpposition: 0.9 },
-  },
-  {
-    id: 'gov_education_curriculum',
-    name: 'Ulusal Eğitim Müfredatı ve Akademi Reformu',
-    category: 'Sosyal Politikalar',
-    method: 'parliament',
-    costTreasury: 95,
-    costBureaucracy: 14,
-    description:
-      'Kodlama, bilim ve mesleki eğitimi merkeze alan kapsamlı eğitim dönüşümü başlatır; uzun vadede teknoloji üretimini katlar.',
-    effects: {
-      techDelta: 8,
-      unemploymentDelta: -0.9,
-      stabilityDelta: 3,
-      polarizationDelta: 3,
-    },
-    stance: { ruling: 0.9, coalition: 0.86, mainOpposition: -0.25, nationalist: 0.35, minorOpposition: -0.3 },
-  },
-  {
-    id: 'gov_youth_tech_scholarship',
-    name: 'Gençlik İstihdamı ve Teknoloji Bursu Kararnamesi',
-    category: 'Sosyal Politikalar',
-    method: 'decree',
-    costTreasury: 80,
-    costBureaucracy: 8,
-    description:
-      'İlk kez işe giren gençlerin sigorta primlerini 2 yıl devlet karşılar; üniversite öğrencilerine yerli teknoloji bursu verir.',
-    effects: {
-      unemploymentDelta: -1.6,
-      supportDelta: 6,
-      techDelta: 5,
-      polarizationDelta: -3,
-    },
-    stance: { ruling: 0.96, coalition: 0.92, mainOpposition: 0.88, nationalist: 0.9, minorOpposition: 0.85 },
-  },
-  {
-    id: 'gov_health_staff_protection',
-    name: 'Sağlıkta Şiddeti Önleme ve Şehir Hastaneleri Yasası',
-    category: 'Sosyal Politikalar',
-    method: 'parliament',
-    costTreasury: 110,
-    costBureaucracy: 10,
-    description:
-      'Sağlık çalışanlarının özlük haklarını ve güvenliğini güçlendirir; taşra hastanelerinde uzman hekim açığını kapatır.',
-    effects: {
-      supportDelta: 6,
-      stabilityDelta: 5,
-      polarizationDelta: -4,
-    },
-    stance: { ruling: 0.95, coalition: 0.94, mainOpposition: 0.9, nationalist: 0.92, minorOpposition: 0.88 },
-  },
-  {
-    id: 'gov_family_population_fund',
-    name: 'Aile ve Nüfus Dinamizmi Destek Fonu',
-    category: 'Sosyal Politikalar',
-    method: 'decree',
-    costTreasury: 90,
-    costBureaucracy: 8,
-    description:
-      'Yeni evlenen çiftlere faizsiz kredi, çocuk bakım desteği ve kreş seferberliği sağlayarak demografik büyümeyi korur.',
-    effects: {
-      supportDelta: 5,
-      stabilityDelta: 3,
-      monthlySupport: 1,
-    },
-    stance: { ruling: 0.96, coalition: 0.95, mainOpposition: 0.65, nationalist: 0.85, minorOpposition: 0.6 },
-  },
-  {
-    id: 'gov_labor_union_framework',
-    name: 'Sendikal Haklar ve Toplu Sözleşme Kanunu',
-    category: 'Sosyal Politikalar',
-    method: 'parliament',
-    costTreasury: 60,
-    costBureaucracy: 12,
-    description:
-      'Özel sektör ve kamu çalışanlarının örgütlenme barajını düşürür, iş güvenliği denetimlerini sıkılaştırır.',
-    effects: {
-      supportDelta: 6,
-      polarizationDelta: -6,
-      monthlyTreasury: -8,
-    },
-    stance: { ruling: 0.58, coalition: 0.45, mainOpposition: 0.94, nationalist: 0.6, minorOpposition: 0.92 },
-  },
+export interface MinisterEffect {
+  label: string;
+  kind: 'positive' | 'negative';
+}
 
-  // ==================== 5. DIŞ POLİTİKA & GÖÇ (6) ====================
-  {
-    id: 'gov_border_deportation_law',
-    name: 'Sınır Güvenliği ve Sınır Dışı Yasası',
-    category: 'Dış Politika & Göç',
-    method: 'parliament',
-    costTreasury: 105,
-    costBureaucracy: 15,
-    description:
-      'Düzensiz göçmenlerin hızlı sınır dışı edilmesini, sınır hattına akıllı sensör duvarı ve İHA devriyesi kurulmasını yasalaştırır.',
-    effects: {
-      securityDelta: 12,
-      supportDelta: 9,
-      stabilityDelta: 5,
-      polarizationDelta: -5,
-      diplomacyDelta: -4,
-    },
-    stance: { ruling: 0.86, coalition: 0.92, mainOpposition: 0.72, nationalist: 0.98, minorOpposition: -0.45 },
-  },
-  {
-    id: 'gov_migrant_integration_protocol',
-    name: 'Gönüllü Geri Dönüş ve Bölgesel İskan Protokolü',
-    category: 'Dış Politika & Göç',
-    method: 'decree',
-    costTreasury: 85,
-    costBureaucracy: 10,
-    description:
-      'Sınır ötesi güvenli bölgelerde konut ve altyapı kurarak kademeli ve onurlu geri dönüş sürecini hızlandırır.',
-    effects: {
-      securityDelta: 6,
-      supportDelta: 5,
-      diplomacyDelta: 4,
-      stabilityDelta: 3,
-    },
-    stance: { ruling: 0.92, coalition: 0.9, mainOpposition: 0.5, nationalist: 0.65, minorOpposition: 0.2 },
-  },
-  {
-    id: 'gov_blue_homeland_doctrine',
-    name: 'Mavi Vatan Deniz Yetki Alanları Bildirgesi',
-    category: 'Dış Politika & Göç',
-    method: 'parliament',
-    costTreasury: 70,
-    costBureaucracy: 12,
-    description:
-      'Doğu Akdeniz ve Ege kıta sahanlığında hidrokarbon arama ve deniz güvenliği egemenliğini meclis kararıyla tescil eder.',
-    effects: {
-      militaryDelta: 5,
-      supportDelta: 7,
-      securityDelta: 5,
-      diplomacyDelta: -5,
-    },
-    stance: { ruling: 0.98, coalition: 0.99, mainOpposition: 0.82, nationalist: 0.99, minorOpposition: 0.15 },
-  },
-  {
-    id: 'gov_customs_union_upgrade',
-    name: 'Gümrük Birliği ve Serbest Ticaret Güncellemesi',
-    category: 'Dış Politika & Göç',
-    method: 'parliament',
-    costTreasury: 60,
-    costBureaucracy: 14,
-    description:
-      'Avrupa ve Avrasya ticaret koridorlarında tarife engellerini kaldırarak ihracat hacmini ve döviz girişini yükseltir.',
-    effects: {
-      treasuryDelta: 125,
-      diplomacyDelta: 8,
-      inflationDelta: -1.2,
-      monthlyTreasury: 20,
-    },
-    stance: { ruling: 0.86, coalition: 0.68, mainOpposition: 0.85, nationalist: 0.55, minorOpposition: 0.72 },
-  },
-  {
-    id: 'gov_energy_corridor_act',
-    name: 'Uluslararası Enerji Koridoru ve Gaz Merkezi Kanunu',
-    category: 'Dış Politika & Göç',
-    method: 'parliament',
-    costTreasury: 130,
-    costBureaucracy: 12,
-    description:
-      'Ülkeyi bölgesel doğalgaz ve elektrik ticaret merkezine dönüştüren boru hattı transit ve depolama anlaşmalarını onaylar.',
-    effects: {
-      treasuryDelta: 110,
-      diplomacyDelta: 6,
-      stabilityDelta: 4,
-      monthlyTreasury: 26,
-    },
-    stance: { ruling: 0.96, coalition: 0.94, mainOpposition: 0.74, nationalist: 0.85, minorOpposition: 0.55 },
-  },
-  {
-    id: 'gov_citizenship_investment_rev',
-    name: 'Yatırım Vatandaşlığı ve Stratejik Vize Revizyonu',
-    category: 'Dış Politika & Göç',
-    method: 'decree',
-    costTreasury: 20,
-    costBureaucracy: 9,
-    description:
-      'Gayrimenkul yoluyla vatandaşlık şartlarını sıkılaştırır, yalnızca yüksek teknoloji ve sanayi yatırımcılarına nitelikli vize açar.',
-    effects: {
-      supportDelta: 6,
-      polarizationDelta: -4,
-      securityDelta: 4,
-      techDelta: 3,
-    },
-    stance: { ruling: 0.85, coalition: 0.88, mainOpposition: 0.86, nationalist: 0.95, minorOpposition: 0.6 },
-  },
+export interface CabinetMinisterData {
+  id: string;
+  ministry: string;
+  shortMinistry: string;
+  name: string;
+  bonusText: string;
+  effects: MinisterEffect[];
+  summary: string;
+  category: 'executive' | 'foreign' | 'economy' | 'defense' | 'interior' | 'justice' | 'industry' | 'social';
+  portraitUrl?: string;
+  wikiTitle?: string;
+  activeFocusId: string;
+  focusPolicies: MinisterFocusPolicy[];
+  candidates: MinisterCandidate[];
+  vacant?: boolean;
+}
 
-  // ==================== 6. SAVUNMA & TEKNOLOJİ (7) ====================
-  {
-    id: 'gov_conscription_duration',
-    name: 'Zorunlu Askerlik Süresi ve Bedelli Değişikliği',
-    category: 'Savunma & Teknoloji',
-    method: 'parliament',
-    costTreasury: 45,
-    costBureaucracy: 12,
-    description:
-      'Zorunlu askerlik süresini modern seferberlik doktrinine göre yeniden düzenler, profesyonel kadrolara kaynak aktarır.',
-    effects: {
-      militaryDelta: 6,
-      treasuryDelta: 95,
-      supportDelta: 4,
-      securityDelta: 4,
-    },
-    stance: { ruling: 0.88, coalition: 0.82, mainOpposition: 0.45, nationalist: 0.6, minorOpposition: 0.2 },
-  },
-  {
-    id: 'gov_domestic_defense_incentive',
-    name: 'Yerli Savunma Sanayii Teşvik Kanunu',
-    category: 'Savunma & Teknoloji',
-    method: 'parliament',
-    costTreasury: 140,
-    costBureaucracy: 12,
-    description:
-      'İHA/SİHA, radar, füze ve zırhlı araç üreticilerine Ar-Ge vergi muafiyeti ve ihracat garantisi tanır.',
-    effects: {
-      militaryDelta: 10,
-      techDelta: 9,
-      securityDelta: 6,
-      supportDelta: 5,
-      monthlyTreasury: 16,
-    },
-    stance: { ruling: 0.98, coalition: 0.99, mainOpposition: 0.8, nationalist: 0.96, minorOpposition: 0.25 },
-  },
-  {
-    id: 'gov_fighter_space_fund',
-    name: '5. Nesil Savaş Uçağı ve Milli Uzay Ajansı Fonu',
-    category: 'Savunma & Teknoloji',
-    method: 'parliament',
-    costTreasury: 190,
-    costBureaucracy: 14,
-    description:
-      'Yerli muharip uçak seri üretimi, uydu fırlatma rampası ve yerli jet motoru programı için uzun vadeli bütçe oluşturur.',
-    effects: {
-      militaryDelta: 12,
-      techDelta: 12,
-      supportDelta: 6,
-      diplomacyDelta: 3,
-    },
-    stance: { ruling: 0.96, coalition: 0.98, mainOpposition: 0.72, nationalist: 0.94, minorOpposition: 0.3 },
-  },
-  {
-    id: 'gov_professional_army_act',
-    name: 'Tam Profesyonel Ordu ve Komando Tugayları Yasası',
-    category: 'Savunma & Teknoloji',
-    method: 'parliament',
-    costTreasury: 135,
-    costBureaucracy: 14,
-    description:
-      'Sınır ötesi ve meskun mahal harekatları için yüksek eğitimli tam profesyonel komando ve mekanize tugayları büyütür.',
-    effects: {
-      militaryDelta: 11,
-      securityDelta: 8,
-      unemploymentDelta: -0.8,
-      monthlyTreasury: -14,
-    },
-    stance: { ruling: 0.92, coalition: 0.95, mainOpposition: 0.65, nationalist: 0.9, minorOpposition: -0.1 },
-  },
-  {
-    id: 'gov_nuclear_rare_earth',
-    name: 'Nükleer Enerji ve Nadir Toprak Elementleri Kanunu',
-    category: 'Savunma & Teknoloji',
-    method: 'parliament',
-    costTreasury: 160,
-    costBureaucracy: 15,
-    description:
-      'Stratejik bor, toryum ve nadir toprak rezervlerinin ulusal işleme tesislerini ve yeni nükleer enerji santrallerini yetkilendirir.',
-    effects: {
-      techDelta: 8,
-      stabilityDelta: 4,
-      inflationDelta: -1.1,
-      monthlyTreasury: 24,
-    },
-    stance: { ruling: 0.94, coalition: 0.9, mainOpposition: 0.3, nationalist: 0.75, minorOpposition: -0.2 },
-  },
-  {
-    id: 'gov_semiconductor_chip_act',
-    name: 'Ulusal Yarı İletken ve Çip Üretim Üssü Kararnamesi',
-    category: 'Savunma & Teknoloji',
-    method: 'decree',
-    costTreasury: 145,
-    costBureaucracy: 11,
-    description:
-      'Savunma ve otomotiv elektroniği için yerli çip dökümhanesi ve sensör fabrikası kurulmasını doğrudan finanse eder.',
-    effects: {
-      techDelta: 11,
-      unemploymentDelta: -0.7,
-      militaryDelta: 4,
-      monthlyTreasury: 14,
-    },
-    stance: { ruling: 0.96, coalition: 0.95, mainOpposition: 0.88, nationalist: 0.92, minorOpposition: 0.8 },
-  },
-  {
-    id: 'gov_civil_defense_disaster',
-    name: 'Sivil Savunma ve Ulusal Afet Seferberlik Yasası',
-    category: 'Savunma & Teknoloji',
-    method: 'decree',
-    costTreasury: 110,
-    costBureaucracy: 10,
-    description:
-      'Deprem erken uyarı ağı, AFAD lojistik üsleri ve tüm illerde güçlendirilmiş sivil savunma sığınaklarını kurar.',
-    effects: {
-      stabilityDelta: 7,
-      securityDelta: 6,
-      supportDelta: 6,
-      polarizationDelta: -4,
-    },
-    stance: { ruling: 0.98, coalition: 0.98, mainOpposition: 0.95, nationalist: 0.96, minorOpposition: 0.92 },
-  },
-];
+export interface ConstitutionalOverview {
+  officialName: string;
+  governmentType: string;
+  rulingIdeology: string;
+  capitalAndAdmin: string;
+  electoralSystem: string;
+  nextElection: string;
+  publicSupportPct: number;
+  bureaucracyEfficiencyPct: number;
+}
 
-/**
- * Builds realistic 2026 parliamentary seat distribution for the selected country.
- * Turkey uses exact 600-seat TBMM arithmetic (301 simple majority, 360 referendum, 400 constitutional).
- */
-export function getInitialParliamentSeats(country: CountryData): ParliamentPartySeat[] {
-  if (country.id === 'TUR') {
-    return [
-      { id: 'akp', name: 'AK Parti', shortName: 'AKP', seats: 268, color: '#f59e0b', bloc: 'ruling' },
-      { id: 'chp', name: 'Cumhuriyet Halk Partisi', shortName: 'CHP', seats: 130, color: '#ef4444', bloc: 'mainOpposition' },
-      { id: 'dem', name: 'DEM Parti', shortName: 'DEM', seats: 57, color: '#a855f7', bloc: 'minorOpposition' },
-      { id: 'mhp', name: 'Milliyetçi Hareket Partisi', shortName: 'MHP', seats: 50, color: '#b91c1c', bloc: 'coalition' },
-      { id: 'iyi', name: 'İYİ Parti', shortName: 'İYİ', seats: 30, color: '#38bdf8', bloc: 'nationalist' },
-      { id: 'yyg', name: 'Yeni Yol (SP-DEVA-GP)', shortName: 'YYG', seats: 24, color: '#10b981', bloc: 'minorOpposition' },
-      { id: 'yrp', name: 'Yeniden Refah Partisi', shortName: 'YRP', seats: 5, color: '#eab308', bloc: 'coalition' },
-      { id: 'ind', name: 'Bağımsız / Diğer', shortName: 'DİĞ', seats: 36, color: '#64748b', bloc: 'minorOpposition' },
-    ];
+export interface ParliamentOverview {
+  name: string;
+  shortName: string;
+  totalSeats: number;
+  simpleMajority: number;
+  constitutionalMajority: number;
+  vacantSeats: number;
+  parties: PoliticalPartyData[];
+}
+
+export interface GovernanceProfile {
+  countryId: string;
+  constitutional: ConstitutionalOverview;
+  parliament: ParliamentOverview;
+  cabinet: CabinetMinisterData[];
+}
+
+export interface HemicycleDot {
+  x: number;
+  y: number;
+  color: string;
+  partyId: string;
+  partyName: string;
+  isVacant: boolean;
+}
+
+const DEFAULT_FOCUS_POLICIES: Record<CabinetMinisterData['category'], MinisterFocusPolicy[]> = {
+  executive: [
+    { id: 'coord', label: 'Stratejik Koordinasyon', effect: 'Bürokrasi & Ekonomi +%5' },
+    { id: 'reform', label: 'İdari Reform Programı', effect: 'Politik Puan +%8' },
+    { id: 'crisis', label: 'Kriz Yönetimi Masası', effect: 'İstikrar +%6' },
+  ],
+  foreign: [
+    { id: 'multi', label: 'Çok Boyutlu Diplomasi', effect: 'Diplomasi & İstihbarat +%10' },
+    { id: 'regional', label: 'Bölgesel Arabuluculuk', effect: 'İlişki Kazanımı +%12' },
+    { id: 'trade_dip', label: 'Ekonomik Diplomasi', effect: 'Ticaret Anlaşmaları +%9' },
+  ],
+  economy: [
+    { id: 'balance', label: 'Mali Disiplin & Denge', effect: 'Bütçe Dengesi +%8' },
+    { id: 'growth', label: 'Üretim & Yatırım Teşviki', effect: 'Sanayi Geliri +%9' },
+    { id: 'export', label: 'İhracat Odaklı Büyüme', effect: 'Döviz Rezervi +%10' },
+  ],
+  defense: [
+    { id: 'org', label: 'Ordu Organizasyonu', effect: 'Ordu & Savunma +%10' },
+    { id: 'domestic', label: 'Yerli Savunma Sanayii', effect: 'Askeri Üretim +%12' },
+    { id: 'border', label: 'Sınır Hattı Tahkimatı', effect: 'Savunma Direnci +%11' },
+  ],
+  interior: [
+    { id: 'security', label: 'İç Güvenlik & İstikrar', effect: 'İstikrar +%8' },
+    { id: 'counter', label: 'Asayiş & Saha Denetimi', effect: 'İç Güvenlik +%10' },
+    { id: 'disaster', label: 'Afet & Sivil Savunma', effect: 'Toplumsal Direnç +%7' },
+  ],
+  justice: [
+    { id: 'order', label: 'Hukuk & Kamu Düzeni', effect: 'Hukuk & Düzen +%6' },
+    { id: 'judiciary', label: 'Yargı Hızlandırma', effect: 'Bürokrasi +%7' },
+    { id: 'compliance', label: 'Kurumsal Denetim', effect: 'Yolsuzlukla Mücadele +%8' },
+  ],
+  industry: [
+    { id: 'rd', label: 'Ar-Ge & Teknoloji Hamlesi', effect: 'Ar-Ge Hızı +%10' },
+    { id: 'energy', label: 'Enerji & Altyapı Atılımı', effect: 'Kaynak Üretimi +%11' },
+    { id: 'logistics', label: 'Stratejik Lojistik Ağı', effect: 'İnşaat & İkmal +%9' },
+  ],
+  social: [
+    { id: 'welfare', label: 'Toplumsal Refah Paketi', effect: 'Halk Desteği +%6' },
+    { id: 'demo', label: 'Nüfus & Sağlık Yatırımı', effect: 'Nüfus Artışı +%6' },
+    { id: 'education', label: 'Beşeri Sermaye & Eğitim', effect: 'Araştırma & Verimlilik +%6' },
+  ],
+};
+
+const TUR_MINISTER_EFFECT_PROFILES: Record<
+  string,
+  { effects: MinisterEffect[]; summary: string }
+> = {
+  tur_vp: {
+    effects: [
+      { label: '+5% Ekonomi Koordinasyonu', kind: 'positive' },
+      { label: '-0,6M/g İdari Gider', kind: 'negative' },
+    ],
+    summary: 'Orta Vadeli Program kapsamında bakanlıklar arası bütçe ve politika eşgüdümünü yürütür.',
+  },
+  tur_foreign: {
+    effects: [
+      { label: '+10% Diplomasi & İstihbarat', kind: 'positive' },
+      { label: '-0,8M/g Dış Operasyon', kind: 'negative' },
+    ],
+    summary: 'Çok boyutlu dış politika ve bölgesel arabuluculuk ağıyla diplomatik nüfuzu artırır.',
+  },
+  tur_treasury: {
+    effects: [
+      { label: '+8% Vergi & Bütçe Dengesi', kind: 'positive' },
+      { label: '-2% Halk Memnuniyeti', kind: 'negative' },
+    ],
+    summary: 'Sıkı mali disiplin ve dezenflasyon politikasıyla hazine rezervlerini güçlendirir.',
+  },
+  tur_defense: {
+    effects: [
+      { label: '+10% Savunma Gücü', kind: 'positive' },
+      { label: '-1,5M/g Bütçe Gideri', kind: 'negative' },
+    ],
+    summary: 'Müşterek harekat hazırlığı ve sınır güvenliği doktriniyle ordu organizasyonunu yükseltir.',
+  },
+  tur_interior: {
+    effects: [
+      { label: '+8% İç Güvenlik & İstikrar', kind: 'positive' },
+      { label: '-0,9M/g Asayiş Gideri', kind: 'negative' },
+    ],
+    summary: 'İl yönetimleri ve kolluk eşgüdümüyle kamu düzenini ve iç istikrarı korur.',
+  },
+  tur_justice: {
+    effects: [
+      { label: '+6% Hukuk & Kamu Düzeni', kind: 'positive' },
+      { label: '-1% Bürokrasi Hızı', kind: 'negative' },
+    ],
+    summary: 'Yargı süreçlerinin denetimi ve yasal düzenlemelerle kurumsal otoriteyi pekiştirir.',
+  },
+  tur_industry: {
+    effects: [
+      { label: '+10% Ar-Ge & Savunma Sanayii', kind: 'positive' },
+      { label: '-1,1M/g Teknoloji Fonu', kind: 'negative' },
+    ],
+    summary: 'Millî Teknoloji Hamlesi ve OSB teşvikleriyle savunma ve ileri sanayi üretimini hızlandırır.',
+  },
+  tur_energy: {
+    effects: [
+      { label: '+12% Petrol & Enerji Üretimi', kind: 'positive' },
+      { label: '-1,2M/g Altyapı Maliyeti', kind: 'negative' },
+    ],
+    summary: 'Yerli enerji sahaları, doğal gaz arama ve şebeke yatırımlarıyla enerji arz güvenliğini artırır.',
+  },
+  tur_environment: {
+    effects: [
+      { label: '+8% Altyapı & İnşaat Hızı', kind: 'positive' },
+      { label: '-1,0M/g Dönüşüm Bütçesi', kind: 'negative' },
+    ],
+    summary: 'Kentsel dönüşüm ve şehir planlama projeleriyle inşaat kapasitesini büyütür.',
+  },
+  tur_transport: {
+    effects: [
+      { label: '+8% Lojistik & İkmal Hızı', kind: 'positive' },
+      { label: '-1,1M/g Ulaşım Yatırımı', kind: 'negative' },
+    ],
+    summary: 'Demiryolu, liman ve haberleşme koridorlarıyla ülke içi ikmal verimliliğini artırır.',
+  },
+  tur_agriculture: {
+    effects: [
+      { label: '+8% Gıda & Kereste Üretimi', kind: 'positive' },
+      { label: '-0,7M/g Tarım Desteği', kind: 'negative' },
+    ],
+    summary: 'Planlı tarım, sulama ve ormancılık destekleriyle temel gıda ve kereste arzını güvenceye alır.',
+  },
+  tur_trade: {
+    effects: [
+      { label: '+7% İhracat Geliri', kind: 'positive' },
+      { label: '-1% İç Piyasa Baskısı', kind: 'negative' },
+    ],
+    summary: 'Dış ticaret hacmini ve gümrük akışını hızlandırarak döviz girdisini yükseltir.',
+  },
+  tur_health: {
+    effects: [
+      { label: '+6% Nüfus Artış Hızı', kind: 'positive' },
+      { label: '-1,2M/g Sağlık Harcaması', kind: 'negative' },
+    ],
+    summary: 'Şehir hastaneleri ve koruyucu sağlık hizmetleriyle demografik dayanıklılığı güçlendirir.',
+  },
+  tur_education: {
+    effects: [
+      { label: '+6% Araştırma Puanı', kind: 'positive' },
+      { label: '-1,0M/g Eğitim Bütçesi', kind: 'negative' },
+    ],
+    summary: 'Mesleki ve teknik eğitim yatırımlarıyla nitelikli iş gücü ve araştırma kapasitesini besler.',
+  },
+  tur_family: {
+    effects: [
+      { label: '+5% Toplumsal Refah', kind: 'positive' },
+      { label: '-0,9M/g Sosyal Yardım', kind: 'negative' },
+    ],
+    summary: 'Aile destek programları ve sosyal koruma ağıyla toplumsal memnuniyeti dengeler.',
+  },
+  tur_labor: {
+    effects: [
+      { label: '+5% Üretim Verimliliği', kind: 'positive' },
+      { label: '-0,8M/g SGK Desteği', kind: 'negative' },
+    ],
+    summary: 'İstihdam teşvikleri ve iş gücü planlamasıyla sanayi ve hizmet verimliliğini artırır.',
+  },
+  tur_culture: {
+    effects: [
+      { label: '+6% Turizm & Prestij', kind: 'positive' },
+      { label: '-0,5M/g Tanıtım Gideri', kind: 'negative' },
+    ],
+    summary: 'Kültürel diplomasi ve turizm rotalarıyla döviz geliri ve uluslararası prestij üretir.',
+  },
+  tur_youth: {
+    effects: [
+      { label: '+5% İnsan Gücü Kazanımı', kind: 'positive' },
+      { label: '-0,6M/g Spor & Yurt Gideri', kind: 'negative' },
+    ],
+    summary: 'Gençlik yatırımları ve spor organizasyonlarıyla toplumsal dinamizm ve insan kaynağı sağlar.',
+  },
+};
+
+const CATEGORY_DEFAULT_NEGATIVE: Record<
+  CabinetMinisterData['category'],
+  { negative: string; summary: string }
+> = {
+  executive: {
+    negative: '-0,7M/g İdari Gider',
+    summary: 'Üst düzey devlet koordinasyonu ve yürütme birimlerinin eşgüdümünü yönetir.',
+  },
+  foreign: {
+    negative: '-0,8M/g Diplomatik Bütçe',
+    summary: 'Uluslararası temsilcilikler, ittifak görüşmeleri ve dış ilişkileri yürütür.',
+  },
+  economy: {
+    negative: '-2% Halk Memnuniyeti',
+    summary: 'Kamu maliyesi, vergi politikası ve bütçe dengesinden sorumludur.',
+  },
+  defense: {
+    negative: '-1,6M/g Savunma Gideri',
+    summary: 'Silahlı kuvvetlerin hazırlık düzeyi ve ulusal savunma stratejisini yönetir.',
+  },
+  interior: {
+    negative: '-0,9M/g Güvenlik Gideri',
+    summary: 'İç güvenlik, kamu düzeni ve yerel idare koordinasyonunu sağlar.',
+  },
+  justice: {
+    negative: '-1% Bürokrasi Hızı',
+    summary: 'Yargı sistemi, hukuki denetim ve yasal düzenlemeleri yürütür.',
+  },
+  industry: {
+    negative: '-1,1M/g Yatırım Maliyeti',
+    summary: 'Sanayi, enerji arzı ve stratejik altyapı yatırımlarını koordine eder.',
+  },
+  social: {
+    negative: '-0,8M/g Sosyal Bütçe',
+    summary: 'Toplumsal refah, sağlık ve beşeri sermaye programlarını yürütür.',
+  },
+};
+
+function formatPositiveEffect(bonusText: string): string {
+  const match = bonusText.match(/^(.*?)\s*\+?(\d+(?:[.,]\d+)?%)$/);
+  if (match) {
+    return `+${match[2]} ${match[1].trim()}`;
   }
+  return bonusText.startsWith('+') ? bonusText : `+${bonusText}`;
+}
 
-  if (country.id === 'USA') {
-    return [
-      { id: 'gop', name: 'Cumhuriyetçi Parti', shortName: 'GOP', seats: 222, color: '#ef4444', bloc: 'ruling' },
-      { id: 'dem_us', name: 'Demokrat Parti', shortName: 'DEM', seats: 211, color: '#3b82f6', bloc: 'mainOpposition' },
-      { id: 'ind_us', name: 'Bağımsızlar', shortName: 'BAĞ', seats: 2, color: '#94a3b8', bloc: 'minorOpposition' },
-    ];
-  }
+function makeTurMinister(
+  id: string,
+  ministry: string,
+  shortMinistry: string,
+  name: string,
+  bonusText: string,
+  category: CabinetMinisterData['category'],
+  wikiTitle: string,
+  customPolicies: MinisterFocusPolicy[],
+  altCandidates: Array<{ id: string; name: string; background: string; bonusText: string }>
+): CabinetMinisterData {
+  const profile = TUR_MINISTER_EFFECT_PROFILES[id];
+  const fallbackMeta = CATEGORY_DEFAULT_NEGATIVE[category];
+  return {
+    id,
+    ministry,
+    shortMinistry,
+    name,
+    bonusText,
+    effects: profile?.effects ?? [
+      { label: formatPositiveEffect(bonusText), kind: 'positive' },
+      { label: fallbackMeta.negative, kind: 'negative' },
+    ],
+    summary: profile?.summary ?? fallbackMeta.summary,
+    category,
+    wikiTitle,
+    activeFocusId: customPolicies[0].id,
+    focusPolicies: customPolicies,
+    candidates: [
+      {
+        id: `${id}_orig`,
+        name,
+        background: '2026 Mevcut Kabine Üyesi',
+        bonusText,
+        wikiTitle,
+      },
+      ...altCandidates,
+    ],
+  };
+}
 
-  if (country.id === 'DEU') {
-    return [
-      { id: 'cdu', name: 'CDU / CSU', shortName: 'CDU', seats: 208, color: '#38bdf8', bloc: 'ruling' },
-      { id: 'spd', name: 'SPD (Koalisyon)', shortName: 'SPD', seats: 120, color: '#ef4444', bloc: 'coalition' },
-      { id: 'afd', name: 'AfD', shortName: 'AfD', seats: 152, color: '#60a5fa', bloc: 'nationalist' },
-      { id: 'grune', name: 'Yeşiller', shortName: 'YEŞ', seats: 85, color: '#22c55e', bloc: 'mainOpposition' },
-      { id: 'linke', name: 'Die Linke / Diğer', shortName: 'DİĞ', seats: 65, color: '#a855f7', bloc: 'minorOpposition' },
-    ];
-  }
+const TURKEY_2026_PROFILE: GovernanceProfile = {
+  countryId: 'TUR',
+  constitutional: {
+    officialName: 'Türkiye Cumhuriyeti',
+    governmentType: 'Cumhurbaşkanlığı Hükümet Sistemi',
+    rulingIdeology: 'Muhafazakar Demokrat / Ulusal Kalkınmacı',
+    capitalAndAdmin: 'Ankara (81 İl / Eyalet)',
+    electoralSystem: '%7 Seçim Barajı',
+    nextElection: '2028',
+    publicSupportPct: 52.4,
+    bureaucracyEfficiencyPct: 74,
+  },
+  parliament: {
+    name: 'Türkiye Büyük Millet Meclisi',
+    shortName: 'TBMM',
+    totalSeats: 600,
+    simpleMajority: 301,
+    constitutionalMajority: 360,
+    vacantSeats: 8,
+    parties: [
+      {
+        id: 'akp',
+        name: 'AK Parti',
+        shortName: 'AKP',
+        color: '#F59E0B',
+        seats: 281,
+        leader: 'Recep Tayyip Erdoğan',
+        role: 'ruling',
+        roleLabel: 'İktidar',
+        logoUrl:
+          'https://upload.wikimedia.org/wikipedia/commons/thumb/d/da/Ak_Parti_Logo.svg/240px-Ak_Parti_Logo.svg.png',
+        wikiTitle: 'Justice and Development Party (Turkey)',
+      },
+      {
+        id: 'mhp',
+        name: 'MHP',
+        shortName: 'MHP',
+        color: '#DC2626',
+        seats: 46,
+        leader: 'Devlet Bahçeli',
+        role: 'alliance',
+        roleLabel: 'Cumhur İttifakı',
+        logoUrl:
+          'https://upload.wikimedia.org/wikipedia/commons/thumb/b/bd/MHP_logo_Turkey.svg/240px-MHP_logo_Turkey.svg.png',
+        wikiTitle: 'Nationalist Movement Party',
+      },
+      {
+        id: 'yeni',
+        name: 'YENİ Parti',
+        shortName: 'YENİ',
+        color: '#EF4444',
+        seats: 90,
+        leader: 'Ana Muhalefet Grubu',
+        role: 'main-opposition',
+        roleLabel: 'Ana Muhalefet',
+      },
+      {
+        id: 'dem',
+        name: 'DEM Parti',
+        shortName: 'DEM',
+        color: '#8B5CF6',
+        seats: 56,
+        leader: 'T. Hatimoğulları & T. Bakırhan',
+        role: 'opposition',
+        roleLabel: 'Muhalefet',
+        logoUrl:
+          'https://upload.wikimedia.org/wikipedia/commons/thumb/3/34/DEM_Parti_logo.svg/240px-DEM_Parti_logo.svg.png',
+        wikiTitle: 'Peoples\' Equality and Democracy Party',
+      },
+      {
+        id: 'chp',
+        name: 'CHP',
+        shortName: 'CHP',
+        color: '#E11D48',
+        seats: 43,
+        leader: 'Özgür Özel',
+        role: 'opposition',
+        roleLabel: 'Muhalefet',
+        logoUrl:
+          'https://upload.wikimedia.org/wikipedia/commons/thumb/2/20/Republican_People%27s_Party_%28Turkey%29_logo.svg/240px-Republican_People%27s_Party_%28Turkey%29_logo.svg.png',
+        wikiTitle: 'Republican People\'s Party',
+      },
+      {
+        id: 'iyi',
+        name: 'İYİ Parti',
+        shortName: 'İYİ',
+        color: '#0EA5E9',
+        seats: 26,
+        leader: 'Müsavat Dervişoğlu',
+        role: 'opposition',
+        roleLabel: 'Muhalefet',
+        logoUrl:
+          'https://upload.wikimedia.org/wikipedia/commons/thumb/e/e5/%C4%B0Y%C4%B0_Parti_logo.svg/240px-%C4%B0Y%C4%B0_Parti_logo.svg.png',
+        wikiTitle: 'Good Party',
+      },
+      {
+        id: 'yeniyol',
+        name: 'Yeni Yol Partisi',
+        shortName: 'YYP',
+        color: '#14B8A6',
+        seats: 20,
+        leader: 'Yeni Yol Meclis Grubu',
+        role: 'opposition',
+        roleLabel: 'Muhalefet',
+      },
+      {
+        id: 'other',
+        name: 'Diğer Partiler & Bağımsızlar',
+        shortName: 'DİĞER',
+        color: '#64748B',
+        seats: 30,
+        leader: 'Çoklu Parti & Bağımsızlar',
+        role: 'other',
+        roleLabel: 'Diğer & Bağımsız',
+        detailNote: 'HÜDA PAR, YRP, TİP, DBP, EMEP, SP, DSP, DP ve Bağımsızlar (+ 8 Boş Sandalye)',
+      },
+    ],
+  },
+  cabinet: [
+    makeTurMinister(
+      'tur_vp',
+      'Cumhurbaşkanı Yardımcısı',
+      'CB Yardımcısı',
+      'Cevdet Yılmaz',
+      'Ekonomi & Koordinasyon +5%',
+      'executive',
+      'Cevdet Yılmaz',
+      [
+        { id: 'ovp', label: 'Orta Vadeli Program', effect: 'Ekonomi & Koordinasyon +5%' },
+        { id: 'state_coord', label: 'Bakanlıklar Arası Uyum', effect: 'Bürokrasi Verimliliği +6%' },
+        { id: 'invest_board', label: 'Yatırım Ortamı Reformu', effect: 'Sivil Fabrika Hızı +5%' },
+      ],
+      [
+        {
+          id: 'tur_vp_alt1',
+          name: 'Fuat Oktay',
+          background: 'Eski Cumhurbaşkanı Yardımcısı',
+          bonusText: 'Kriz Koordinasyonu & İstikrar +6%',
+        },
+        {
+          id: 'tur_vp_alt2',
+          name: 'Numan Kurtulmuş',
+          background: 'Devlet & Parlamento Deneyimi',
+          bonusText: 'Politik Puan & Uzlaşı +7%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_foreign',
+      'Dışişleri Bakanı',
+      'Dışişleri',
+      'Hakan Fidan',
+      'Diplomasi & İstihbarat +10%',
+      'foreign',
+      'Hakan Fidan',
+      [
+        { id: 'strat_dip', label: 'Stratejik Diplomasi', effect: 'Diplomasi & İstihbarat +10%' },
+        { id: 'regional_axis', label: 'Bölgesel İttifak Ağı', effect: 'Müttefik İlişkileri +12%' },
+        { id: 'shadow_back', label: 'Arka Kanal Müzakere', effect: 'İstihbarat Etkinliği +11%' },
+      ],
+      [
+        {
+          id: 'tur_for_alt1',
+          name: 'İbrahim Kalın',
+          background: 'Güvenlik & Dış Politika',
+          bonusText: 'İstihbarat & Diplomasi +9%',
+        },
+        {
+          id: 'tur_for_alt2',
+          name: 'Nuh Yılmaz',
+          background: 'Kıdemli Diplomat / Bakan Yardımcısı',
+          bonusText: 'Bölgesel Diplomasi +7%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_treasury',
+      'Hazine ve Maliye Bakanı',
+      'Hazine & Maliye',
+      'Mehmet Şimşek',
+      'Bütçe Dengesi & Enflasyon Kontrolü +8%',
+      'economy',
+      'Mehmet Şimşek',
+      [
+        { id: 'disinflation', label: 'Dezenflasyon Programı', effect: 'Bütçe Dengesi +8%' },
+        { id: 'reserve_build', label: 'Döviz Rezervi Güçlendirme', effect: 'Hazine Geliri +9%' },
+        { id: 'fiscal_rule', label: 'Kamuda Tasarruf & Disiplin', effect: 'Gider Azaltımı +7%' },
+      ],
+      [
+        {
+          id: 'tur_tr_alt1',
+          name: 'Fatih Karahan',
+          background: 'Merkez Bankası & Para Politikası',
+          bonusText: 'Fiyat İstikrarı & Kredi Notu +7%',
+        },
+        {
+          id: 'tur_tr_alt2',
+          name: 'Lütfi Elvan',
+          background: 'Kalkınma & Bütçe Teknokratı',
+          bonusText: 'Yatırım & Vergi Geliri +6%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_defense',
+      'Millî Savunma Bakanı',
+      'Millî Savunma',
+      'Yaşar Güler',
+      'Ordu Organizasyonu & Savunma +10%',
+      'defense',
+      'Yaşar Güler',
+      [
+        { id: 'org_def', label: 'Müşterek Harekat Doktrini', effect: 'Ordu Organizasyonu +10%' },
+        { id: 'border_lock', label: 'Sınır Ötesi Güvenlik Hattı', effect: 'Savunma Direnci +11%' },
+        { id: 'navy_air', label: 'Mavi Vatan & Hava Savunma', effect: 'Donanma & Hava Gücü +9%' },
+      ],
+      [
+        {
+          id: 'tur_def_alt1',
+          name: 'Metin Gürak',
+          background: 'Genelkurmay Komuta Kademesi',
+          bonusText: 'Seferberlik & Disiplin +9%',
+        },
+        {
+          id: 'tur_def_alt2',
+          name: 'Haluk Görgün',
+          background: 'Savunma Sanayii Başkanlığı',
+          bonusText: 'Askeri Üretim & İHA Hızı +11%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_interior',
+      'İçişleri Bakanı',
+      'İçişleri',
+      'Mustafa Çiftçi',
+      'İç Güvenlik & İstikrar +8%',
+      'interior',
+      'Mustafa Çiftçi',
+      [
+        { id: 'public_sec', label: 'Kamu Güvenliği & İstikrar', effect: 'İç Güvenlik & İstikrar +8%' },
+        { id: 'prov_coord', label: 'Valilikler & Mülki İdare', effect: 'Bürokrasi Kontrolü +7%' },
+        { id: 'border_mig', label: 'Sınır & Göç Yönetimi', effect: 'Toplumsal Huzur +8%' },
+      ],
+      [
+        {
+          id: 'tur_int_alt1',
+          name: 'Ali Yerlikaya',
+          background: 'Eski İçişleri Bakanı / Vali',
+          bonusText: 'Asayiş Operasyon Hızı +8%',
+        },
+        {
+          id: 'tur_int_alt2',
+          name: 'Münir Karaloğlu',
+          background: 'Kıdemli Mülki İdare Amiri',
+          bonusText: 'Yerel Yönetim Koordinasyonu +6%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_justice',
+      'Adalet Bakanı',
+      'Adalet',
+      'Akın Gürlek',
+      'Hukuk & Kamu Düzeni +6%',
+      'justice',
+      'Akın Gürlek',
+      [
+        { id: 'law_order', label: 'Kamu Düzeni & Yargı', effect: 'Hukuk & Kamu Düzeni +6%' },
+        { id: 'fast_courts', label: 'Yargı Reformu Stratejisi', effect: 'İdari Güven +7%' },
+        { id: 'anti_crime', label: 'Organize Suçla Mücadele', effect: 'İstikrar +6%' },
+      ],
+      [
+        {
+          id: 'tur_jus_alt1',
+          name: 'Yılmaz Tunç',
+          background: 'Eski Adalet Bakanı / Hukukçu',
+          bonusText: 'Yasama & Mevzuat Uyumu +6%',
+        },
+        {
+          id: 'tur_jus_alt2',
+          name: 'Bekir Bozdağ',
+          background: 'Anayasa & Yargı Deneyimi',
+          bonusText: 'Politik Meşruiyet +5%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_industry',
+      'Sanayi ve Teknoloji Bakanı',
+      'Sanayi & Teknoloji',
+      'Mehmet Fatih Kacır',
+      'Ar-Ge & Savunma Sanayii Hızı +10%',
+      'industry',
+      'Mehmet Fatih Kacır',
+      [
+        { id: 'national_tech', label: 'Millî Teknoloji Hamlesi', effect: 'Ar-Ge & Savunma Sanayii +10%' },
+        { id: 'osb_scale', label: 'OSB & Mega Sanayi Bölgeleri', effect: 'Fabrika İnşa Hızı +9%' },
+        { id: 'space_ai', label: 'Uzay & Yapay Zeka Programı', effect: 'Teknoloji Puanı +11%' },
+      ],
+      [
+        {
+          id: 'tur_ind_alt1',
+          name: 'Mustafa Varank',
+          background: 'Eski Sanayi Bakanı',
+          bonusText: 'Üretim Kapasitesi +8%',
+        },
+        {
+          id: 'tur_ind_alt2',
+          name: 'Hasan Mandal',
+          background: 'TÜBİTAK & Bilim Politikası',
+          bonusText: 'Araştırma Hızı +9%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_energy',
+      'Enerji ve Tabii Kaynaklar Bakanı',
+      'Enerji & Tabii Kaynak',
+      'Alparslan Bayraktar',
+      'Petrol & Enerji Üretimi +12%',
+      'industry',
+      'Alparslan Bayraktar',
+      [
+        { id: 'blacksea_gas', label: 'Karadeniz Gazı & Gabar Petrolü', effect: 'Petrol & Enerji +12%' },
+        { id: 'nuclear_grid', label: 'Akkuyu Nükleer & Şebeke', effect: 'Sanayi Enerji Arzı +10%' },
+        { id: 'rare_mining', label: 'Nadir Toprak & Maden Hamlesi', effect: 'Nadir Metal Üretimi +11%' },
+      ],
+      [
+        {
+          id: 'tur_en_alt1',
+          name: 'Fatih Dönmez',
+          background: 'Eski Enerji Bakanı',
+          bonusText: 'Doğal Gaz Altyapısı +9%',
+        },
+        {
+          id: 'tur_en_alt2',
+          name: 'Abdullah Tancan',
+          background: 'Enerji Arz Güvenliği',
+          bonusText: 'Elektrik Üretim Verimi +8%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_environment',
+      'Çevre, Şehircilik ve İklim Değişikliği Bakanı',
+      'Çevre & Şehircilik',
+      'Murat Kurum',
+      'Altyapı & İnşaat Hızı +8%',
+      'industry',
+      'Murat Kurum',
+      [
+        { id: 'urban_trans', label: 'Kentsel Dönüşüm Seferberliği', effect: 'Altyapı & İnşaat +8%' },
+        { id: 'concrete_boom', label: 'Toplu Konut & Beton Ağı', effect: 'Çimento & İnşaat +9%' },
+        { id: 'green_cities', label: 'İklim & Sıfır Atık Uyum', effect: 'Toplumsal Memnuniyet +6%' },
+      ],
+      [
+        {
+          id: 'tur_env_alt1',
+          name: 'Mehmet Özhaseki',
+          background: 'Yerel Yönetim & Şehircilik',
+          bonusText: 'Belediye Altyapı Hızı +7%',
+        },
+        {
+          id: 'tur_env_alt2',
+          name: 'Fatma Varank',
+          background: 'Şehir Planlama Teknokratı',
+          bonusText: 'İnşaat Maliyeti -%6',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_transport',
+      'Ulaştırma ve Altyapı Bakanı',
+      'Ulaştırma & Altyapı',
+      'Abdulkadir Uraloğlu',
+      'Lojistik & İkmal Hızı +8%',
+      'industry',
+      'Abdulkadir Uraloğlu',
+      [
+        { id: 'dev_road', label: 'Kalkınma Yolu & Hızlı Tren', effect: 'Lojistik & İkmal +8%' },
+        { id: 'maritime_hub', label: 'Liman & Tersane Modernizasyonu', effect: 'Deniz Ticareti +9%' },
+        { id: 'aviation_5g', label: 'Havacılık & 5G Haberleşme', effect: 'Bürokrasi & İletişim +7%' },
+      ],
+      [
+        {
+          id: 'tur_trp_alt1',
+          name: 'Adil Karaismailoğlu',
+          background: 'Ulaştırma Mühendisi',
+          bonusText: 'Karayolu & Tünel Hızı +7%',
+        },
+        {
+          id: 'tur_trp_alt2',
+          name: 'Enver İskurt',
+          background: 'Demiryolu & Lojistik',
+          bonusText: 'Askeri İkmal Hattı +8%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_agriculture',
+      'Tarım ve Orman Bakanı',
+      'Tarım & Orman',
+      'İbrahim Yumaklı',
+      'Gıda & Kereste Üretimi +8%',
+      'social',
+      'İbrahim Yumaklı',
+      [
+        { id: 'food_sec', label: 'Planlı Tarım & Gıda Arzı', effect: 'Gıda & Kereste +8%' },
+        { id: 'water_dams', label: 'Sulama & Baraj Yatırımları', effect: 'Kırsal İstikrar +7%' },
+        { id: 'forest_shield', label: 'Orman Varlığı & Kereste', effect: 'Kereste Üretimi +10%' },
+      ],
+      [
+        {
+          id: 'tur_agr_alt1',
+          name: 'Vahit Kirişci',
+          background: 'Tarım Ekonomisi Uzmanı',
+          bonusText: 'Tarımsal İhracat +7%',
+        },
+        {
+          id: 'tur_agr_alt2',
+          name: 'Ebubekir Gizligider',
+          background: 'Su & Orman Politikası',
+          bonusText: 'Kaynak Sürdürülebilirliği +6%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_trade',
+      'Ticaret Bakanı',
+      'Ticaret',
+      'Ömer Bolat',
+      'İhracat Geliri +7%',
+      'economy',
+      'Ömer Bolat',
+      [
+        { id: 'export_push', label: 'Küresel İhracat Hamlesi', effect: 'İhracat Geliri +7%' },
+        { id: 'customs_fast', label: 'Gümrük & Lojistik Kolaylığı', effect: 'Ticaret Hacmi +8%' },
+        { id: 'market_reg', label: 'İç Piyasa Fiyat Denetimi', effect: 'Halk Desteği +5%' },
+      ],
+      [
+        {
+          id: 'tur_trd_alt1',
+          name: 'Mehmet Muş',
+          background: 'Eski Ticaret Bakanı',
+          bonusText: 'Bölgesel İhracat +6%',
+        },
+        {
+          id: 'tur_trd_alt2',
+          name: 'Mustafa Tuzcu',
+          background: 'Uluslararası Ticaret Müzakeresi',
+          bonusText: 'Gümrük Geliri +7%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_health',
+      'Sağlık Bakanı',
+      'Sağlık',
+      'Kemal Memişoğlu',
+      'Nüfus Artış Hızı +6%',
+      'social',
+      'Kemal Memişoğlu',
+      [
+        { id: 'city_hosp', label: 'Şehir Hastaneleri & Halk Sağlığı', effect: 'Nüfus Artış Hızı +6%' },
+        { id: 'pharma_local', label: 'Yerli İlaç & Biyoteknoloji', effect: 'Araştırma & Sağlık +7%' },
+        { id: 'preventive', label: 'Koruyucu Hekimlik Ağı', effect: 'İnsan Gücü Sağlığı +6%' },
+      ],
+      [
+        {
+          id: 'tur_hlth_alt1',
+          name: 'Fahrettin Koca',
+          background: 'Eski Sağlık Bakanı / Hekim',
+          bonusText: 'Salgın & Kriz Hazırlığı +7%',
+        },
+        {
+          id: 'tur_hlth_alt2',
+          name: 'Şuayip Birinci',
+          background: 'Dijital Sağlık Altyapısı',
+          bonusText: 'Sağlık Verimliliği +5%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_education',
+      'Millî Eğitim Bakanı',
+      'Millî Eğitim',
+      'Yusuf Tekin',
+      'Araştırma Puanı +6%',
+      'social',
+      'Yusuf Tekin',
+      [
+        { id: 'curriculum', label: 'Türkiye Yüzyılı Maarif Modeli', effect: 'Araştırma Puanı +6%' },
+        { id: 'vocational', label: 'Mesleki & Teknik Liseler', effect: 'Fabrika İşgücü +7%' },
+        { id: 'stem_labs', label: 'Bilim & Teknoloji Okulları', effect: 'Teknoloji Hızı +7%' },
+      ],
+      [
+        {
+          id: 'tur_edu_alt1',
+          name: 'Mahmut Özer',
+          background: 'Mesleki Eğitim & Akademi',
+          bonusText: 'Sanayi İşgücü Kalitesi +7%',
+        },
+        {
+          id: 'tur_edu_alt2',
+          name: 'Celile Eren Ökten',
+          background: 'Eğitim Politikaları Uzmanı',
+          bonusText: 'Okuryazarlık & Bilim +5%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_family',
+      'Aile ve Sosyal Hizmetler Bakanı',
+      'Aile & Sosyal Hiz.',
+      'Mahinur Özdemir Göktaş',
+      'Toplumsal Refah +5%',
+      'social',
+      'Mahinur Özdemir Göktaş',
+      [
+        { id: 'family_fund', label: 'Aile & Gençlik Destek Fonu', effect: 'Toplumsal Refah +5%' },
+        { id: 'birth_incentive', label: 'Nüfus & Aile Teşvik Paketi', effect: 'Nüfus Büyümesi +6%' },
+        { id: 'social_shield', label: 'Sosyal Dayanışma Kalkanı', effect: 'İstikrar +5%' },
+      ],
+      [
+        {
+          id: 'tur_fam_alt1',
+          name: 'Derya Yanık',
+          background: 'Eski Aile Bakanı',
+          bonusText: 'Sosyal Destek Verimi +5%',
+        },
+        {
+          id: 'tur_fam_alt2',
+          name: 'Leman Yenigün',
+          background: 'Sosyal Politikalar Uzmanı',
+          bonusText: 'Halk Memnuniyeti +5%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_labor',
+      'Çalışma ve Sosyal Güvenlik Bakanı',
+      'Çalışma & SGK',
+      'Vedat Işıkhan',
+      'Üretim Verimliliği +5%',
+      'economy',
+      'Vedat Işıkhan',
+      [
+        { id: 'work_eff', label: 'İstihdam & Üretim Verimliliği', effect: 'Üretim Verimliliği +5%' },
+        { id: 'skill_prog', label: 'Nitelikli İşgücü Dönüşümü', effect: 'Sanayi Çıktısı +6%' },
+        { id: 'sgk_balance', label: 'Sosyal Güvenlik Dengesi', effect: 'Bütçe Tasarrufu +5%' },
+      ],
+      [
+        {
+          id: 'tur_lab_alt1',
+          name: 'Vedat Bilgin',
+          background: 'Çalışma Ekonomisi Profesörü',
+          bonusText: 'İş Barışı & İstikrar +6%',
+        },
+        {
+          id: 'tur_lab_alt2',
+          name: 'Faruk Özçelik',
+          background: 'Sosyal Güvenlik Bürokrati',
+          bonusText: 'İdari Verimlilik +5%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_culture',
+      'Kültür ve Turizm Bakanı',
+      'Kültür & Turizm',
+      'Mehmet Nuri Ersoy',
+      'Turizm Geliri & Prestij +6%',
+      'social',
+      'Mehmet Nuri Ersoy',
+      [
+        { id: 'tourism_65', label: 'Küresel Turizm & Döviz Hedefi', effect: 'Turizm Geliri & Prestij +6%' },
+        { id: 'cultural_soft', label: 'Kültürel Diplomasi & Miras', effect: 'Yumuşak Güç +7%' },
+        { id: 'fest_routes', label: 'Kültür Yolu Festivalleri', effect: 'İç Piyasa Canlılığı +5%' },
+      ],
+      [
+        {
+          id: 'tur_cul_alt1',
+          name: 'Nadir Alpaslan',
+          background: 'Turizm Sektör Yöneticisi',
+          bonusText: 'Döviz Geliri +6%',
+        },
+        {
+          id: 'tur_cul_alt2',
+          name: 'Gökhan Yazgı',
+          background: 'Kültür Varlıkları Uzmanı',
+          bonusText: 'Ulusal Prestij +6%',
+        },
+      ]
+    ),
+    makeTurMinister(
+      'tur_youth',
+      'Gençlik ve Spor Bakanı',
+      'Gençlik & Spor',
+      'Osman Aşkın Bak',
+      'İnsan Gücü Kazanımı +5%',
+      'social',
+      'Osman Aşkın Bak',
+      [
+        { id: 'youth_power', label: 'Gençlik Seferberliği & Spor', effect: 'İnsan Gücü Kazanımı +5%' },
+        { id: 'dorm_invest', label: 'Yurt & Kampüs Yatırımları', effect: 'Genç Halk Desteği +6%' },
+        { id: 'intl_games', label: 'Uluslararası Organizasyonlar', effect: 'Prestij +5%' },
+      ],
+      [
+        {
+          id: 'tur_yth_alt1',
+          name: 'Mehmet Muharrem Kasapoğlu',
+          background: 'Eski Gençlik ve Spor Bakanı',
+          bonusText: 'Spor Altyapısı & Moral +6%',
+        },
+        {
+          id: 'tur_yth_alt2',
+          name: 'Hamza Yerlikaya',
+          background: 'Olimpiyat Şampiyonu / Spor Yönetimi',
+          bonusText: 'İnsan Gücü & Moral +6%',
+        },
+      ]
+    ),
+  ],
+};
 
-  if (country.id === 'FRA') {
-    return [
-      { id: 'ens', name: 'Ensemble (Merkez)', shortName: 'ENS', seats: 168, color: '#eab308', bloc: 'ruling' },
-      { id: 'lr', name: 'Cumhuriyetçiler', shortName: 'LR', seats: 66, color: '#38bdf8', bloc: 'coalition' },
-      { id: 'nfp', name: 'Yeni Halk Cephesi', shortName: 'NFP', seats: 193, color: '#ef4444', bloc: 'mainOpposition' },
-      { id: 'rn', name: 'Ulusal Birlik (RN)', shortName: 'RN', seats: 142, color: '#6366f1', bloc: 'nationalist' },
-      { id: 'div', name: 'Bağımsızlar', shortName: 'DİĞ', seats: 8, color: '#64748b', bloc: 'minorOpposition' },
-    ];
-  }
+function makeSimpleMinister(
+  id: string,
+  ministry: string,
+  shortMinistry: string,
+  name: string,
+  bonusText: string,
+  category: CabinetMinisterData['category'],
+  wikiTitle?: string
+): CabinetMinisterData {
+  const policies = DEFAULT_FOCUS_POLICIES[category];
+  const catMeta = CATEGORY_DEFAULT_NEGATIVE[category];
+  return {
+    id,
+    ministry,
+    shortMinistry,
+    name,
+    bonusText,
+    effects: [
+      { label: formatPositiveEffect(bonusText), kind: 'positive' },
+      { label: catMeta.negative, kind: 'negative' },
+    ],
+    summary: catMeta.summary,
+    category,
+    wikiTitle: wikiTitle ?? name,
+    activeFocusId: policies[0].id,
+    focusPolicies: policies,
+    candidates: [
+      {
+        id: `${id}_orig`,
+        name,
+        background: '2026 Mevcut Kabine Üyesi',
+        bonusText,
+        wikiTitle: wikiTitle ?? name,
+      },
+      {
+        id: `${id}_tech`,
+        name: `${shortMinistry} Müsteşarı`,
+        background: 'Kıdemli Teknokrat',
+        bonusText: 'Bürokrasi & Verimlilik +6%',
+      },
+      {
+        id: `${id}_ref`,
+        name: `${shortMinistry} Başdanışmanı`,
+        background: 'Reformist Aday',
+        bonusText: 'İstikrar & Hız +5%',
+      },
+    ],
+  };
+}
 
-  if (country.id === 'GBR') {
-    return [
-      { id: 'lab', name: 'İşçi Partisi', shortName: 'LAB', seats: 404, color: '#ef4444', bloc: 'ruling' },
-      { id: 'con', name: 'Muhafazakar Parti', shortName: 'CON', seats: 121, color: '#3b82f6', bloc: 'mainOpposition' },
-      { id: 'ld', name: 'Liberal Demokratlar', shortName: 'LD', seats: 72, color: '#f59e0b', bloc: 'minorOpposition' },
-      { id: 'ref', name: 'Reform UK / Diğer', shortName: 'DİĞ', seats: 53, color: '#38bdf8', bloc: 'nationalist' },
-    ];
-  }
+/** Authentic 2026 governance profiles for major world powers */
+const MAJOR_GOVERNANCE_PROFILES: Record<string, GovernanceProfile> = {
+  TUR: TURKEY_2026_PROFILE,
+  USA: {
+    countryId: 'USA',
+    constitutional: {
+      officialName: 'Amerika Birleşik Devletleri',
+      governmentType: 'Federal Başkanlık Cumhuriyeti',
+      rulingIdeology: 'Muhafazakâr / Önce Amerika',
+      capitalAndAdmin: 'Washington D.C. (50 Eyalet)',
+      electoralSystem: 'Seçiciler Kurulu & Dar Bölge',
+      nextElection: 'Kasım 2028',
+      publicSupportPct: 48.6,
+      bureaucracyEfficiencyPct: 82,
+    },
+    parliament: {
+      name: 'ABD Temsilciler Meclisi',
+      shortName: 'Kongre',
+      totalSeats: 435,
+      simpleMajority: 218,
+      constitutionalMajority: 290,
+      vacantSeats: 2,
+      parties: [
+        {
+          id: 'gop',
+          name: 'Cumhuriyetçi Parti',
+          shortName: 'GOP',
+          color: '#DC2626',
+          seats: 220,
+          leader: 'Mike Johnson',
+          role: 'ruling',
+          roleLabel: 'İktidar',
+          wikiTitle: 'Republican Party (United States)',
+        },
+        {
+          id: 'dem_us',
+          name: 'Demokratik Parti',
+          shortName: 'DEM',
+          color: '#2563EB',
+          seats: 213,
+          leader: 'Hakeem Jeffries',
+          role: 'main-opposition',
+          roleLabel: 'Ana Muhalefet',
+          wikiTitle: 'Democratic Party (United States)',
+        },
+      ],
+    },
+    cabinet: [
+      makeSimpleMinister('us_vp', 'Başkan Yardımcısı', 'Başkan Yrd.', 'JD Vance', 'Koordinasyon & Senato +6%', 'executive', 'JD Vance'),
+      makeSimpleMinister('us_state', 'Dışişleri Bakanı', 'Dışişleri', 'Marco Rubio', 'Küresel Diplomasi +10%', 'foreign', 'Marco Rubio'),
+      makeSimpleMinister('us_treas', 'Hazine Bakanı', 'Hazine', 'Scott Bessent', 'Finans & Dolar Gücü +10%', 'economy', 'Scott Bessent'),
+      makeSimpleMinister('us_def', 'Savunma Bakanı', 'Savunma', 'Pete Hegseth', 'Ordu Hazırlığı +10%', 'defense', 'Pete Hegseth'),
+      makeSimpleMinister('us_ag', 'Adalet Bakanı', 'Adalet', 'Pam Bondi', 'Federal Hukuk +6%', 'justice', 'Pam Bondi'),
+      makeSimpleMinister('us_dhs', 'İç Güvenlik Bakanı', 'İç Güvenlik', 'Kristi Noem', 'Sınır & İç Güvenlik +8%', 'interior', 'Kristi Noem'),
+      makeSimpleMinister('us_com', 'Ticaret Bakanı', 'Ticaret', 'Howard Lutnick', 'Gümrük & Sanayi +8%', 'industry', 'Howard Lutnick'),
+      makeSimpleMinister('us_en', 'Enerji Bakanı', 'Enerji', 'Chris Wright', 'Petrol & Enerji Arzı +11%', 'industry', 'Chris Wright'),
+    ],
+  },
+  DEU: {
+    countryId: 'DEU',
+    constitutional: {
+      officialName: 'Almanya Federal Cumhuriyeti',
+      governmentType: 'Federal Parlamenter Cumhuriyet',
+      rulingIdeology: 'Hristiyan Demokrat / Merkez Koalisyon',
+      capitalAndAdmin: 'Berlin (16 Federal Eyalet)',
+      electoralSystem: '%5 Barajlı Karma Nispi Sistem',
+      nextElection: 'Şubat 2029',
+      publicSupportPct: 51.2,
+      bureaucracyEfficiencyPct: 86,
+    },
+    parliament: {
+      name: 'Federal Meclis (Bundestag)',
+      shortName: 'Bundestag',
+      totalSeats: 630,
+      simpleMajority: 316,
+      constitutionalMajority: 420,
+      vacantSeats: 0,
+      parties: [
+        { id: 'cdu', name: 'CDU / CSU', shortName: 'CDU', color: '#334155', seats: 208, leader: 'Friedrich Merz', role: 'ruling', roleLabel: 'İktidar', wikiTitle: 'Christian Democratic Union of Germany' },
+        { id: 'spd', name: 'SPD', shortName: 'SPD', color: '#E11D48', seats: 120, leader: 'Lars Klingbeil', role: 'alliance', roleLabel: 'Koalisyon Ortağı', wikiTitle: 'Social Democratic Party of Germany' },
+        { id: 'afd', name: 'AfD', shortName: 'AfD', color: '#0284C7', seats: 152, leader: 'Alice Weidel', role: 'main-opposition', roleLabel: 'Ana Muhalefet', wikiTitle: 'Alternative for Germany' },
+        { id: 'grune', name: 'Yeşiller', shortName: 'GRÜNE', color: '#16A34A', seats: 85, leader: 'Franziska Brantner', role: 'opposition', roleLabel: 'Muhalefet', wikiTitle: 'Alliance 90/The Greens' },
+        { id: 'linke', name: 'Die Linke & Diğer', shortName: 'LINKE', color: '#9333EA', seats: 65, leader: 'Ines Schwerdtner', role: 'opposition', roleLabel: 'Muhalefet', wikiTitle: 'The Left (Germany)' },
+      ],
+    },
+    cabinet: [
+      makeSimpleMinister('de_fin', 'Maliye Bakanı & Şansölye Yrd.', 'Maliye', 'Lars Klingbeil', 'AB Mali Dengesi +9%', 'economy', 'Lars Klingbeil'),
+      makeSimpleMinister('de_for', 'Dışişleri Bakanı', 'Dışişleri', 'Johann Wadephul', 'Avrupa Diplomasisi +9%', 'foreign', 'Johann Wadephul'),
+      makeSimpleMinister('de_def', 'Savunma Bakanı', 'Savunma', 'Boris Pistorius', 'Bundeswehr Modernizasyonu +10%', 'defense', 'Boris Pistorius'),
+      makeSimpleMinister('de_int', 'İçişleri Bakanı', 'İçişleri', 'Alexander Dobrindt', 'Federal Güvenlik +8%', 'interior', 'Alexander Dobrindt'),
+      makeSimpleMinister('de_eco', 'Ekonomi ve Enerji Bakanı', 'Ekonomi', 'Katherina Reiche', 'Ağır Sanayi & Enerji +9%', 'industry', 'Katherina Reiche'),
+      makeSimpleMinister('de_jus', 'Adalet Bakanı', 'Adalet', 'Stefanie Hubig', 'Hukuk Devleti +6%', 'justice', 'Stefanie Hubig'),
+    ],
+  },
+  GBR: {
+    countryId: 'GBR',
+    constitutional: {
+      officialName: 'Büyük Britanya ve Kuzey İrlanda Birleşik Krallığı',
+      governmentType: 'Parlamenter Monarşi',
+      rulingIdeology: 'Merkez Sol / İşçi Partisi',
+      capitalAndAdmin: 'Londra (4 Kurucu Ülke)',
+      electoralSystem: 'Tek Turlu Dar Bölge (FPTP)',
+      nextElection: 'Temmuz 2029',
+      publicSupportPct: 46.8,
+      bureaucracyEfficiencyPct: 83,
+    },
+    parliament: {
+      name: 'Avam Kamarası',
+      shortName: 'Westminster',
+      totalSeats: 650,
+      simpleMajority: 326,
+      constitutionalMajority: 433,
+      vacantSeats: 0,
+      parties: [
+        { id: 'lab', name: 'İşçi Partisi (Labour)', shortName: 'LAB', color: '#DC2626', seats: 404, leader: 'Keir Starmer', role: 'ruling', roleLabel: 'İktidar', wikiTitle: 'Labour Party (UK)' },
+        { id: 'con', name: 'Muhafazakâr Parti', shortName: 'CON', color: '#2563EB', seats: 121, leader: 'Kemi Badenoch', role: 'main-opposition', roleLabel: 'Ana Muhalefet', wikiTitle: 'Conservative Party (UK)' },
+        { id: 'ld', name: 'Liberal Demokratlar', shortName: 'LD', color: '#F59E0B', seats: 72, leader: 'Ed Davey', role: 'opposition', roleLabel: 'Muhalefet', wikiTitle: 'Liberal Democrats (UK)' },
+        { id: 'uk_oth', name: 'SNP, Reform UK & Diğer', shortName: 'DİĞER', color: '#14B8A6', seats: 53, leader: 'Bölgesel Gruplar', role: 'other', roleLabel: 'Diğer' },
+      ],
+    },
+    cabinet: [
+      makeSimpleMinister('gb_chan', 'Maliye Bakanı (Chancellor)', 'Maliye', 'Rachel Reeves', 'Londra Finans Dengesi +9%', 'economy', 'Rachel Reeves'),
+      makeSimpleMinister('gb_for', 'Dışişleri Bakanı', 'Dışişleri', 'David Lammy', 'Commonwealth Diplomasisi +9%', 'foreign', 'David Lammy'),
+      makeSimpleMinister('gb_def', 'Savunma Bakanı', 'Savunma', 'John Healey', 'Kraliyet Donanması & NATO +9%', 'defense', 'John Healey'),
+      makeSimpleMinister('gb_home', 'İçişleri Bakanı', 'İçişleri', 'Yvette Cooper', 'İç Güvenlik +8%', 'interior', 'Yvette Cooper'),
+      makeSimpleMinister('gb_en', 'Enerji Güvenliği Bakanı', 'Enerji', 'Ed Miliband', 'Temiz Enerji & Şebeke +8%', 'industry', 'Ed Miliband'),
+      makeSimpleMinister('gb_jus', 'Adalet Bakanı', 'Adalet', 'Shabana Mahmood', 'Hukuk & Kamu Düzeni +6%', 'justice', 'Shabana Mahmood'),
+    ],
+  },
+  FRA: {
+    countryId: 'FRA',
+    constitutional: {
+      officialName: 'Fransa Cumhuriyeti',
+      governmentType: 'Yarı Başkanlık Cumhuriyeti',
+      rulingIdeology: 'Merkez Liberal / Avrupa Özerkliği',
+      capitalAndAdmin: 'Paris (18 İdari Bölge)',
+      electoralSystem: 'İki Turlu Çoğunluk Sistemi',
+      nextElection: 'Nisan 2027',
+      publicSupportPct: 41.5,
+      bureaucracyEfficiencyPct: 79,
+    },
+    parliament: {
+      name: 'Fransa Ulusal Meclisi',
+      shortName: 'Assemblée',
+      totalSeats: 577,
+      simpleMajority: 289,
+      constitutionalMajority: 347,
+      vacantSeats: 0,
+      parties: [
+        { id: 'ens', name: 'Ensemble (Merkez)', shortName: 'ENS', color: '#F59E0B', seats: 166, leader: 'Gabriel Attal', role: 'ruling', roleLabel: 'İktidar Bloku' },
+        { id: 'lr', name: 'Cumhuriyetçiler (LR)', shortName: 'LR', color: '#0284C7', seats: 47, leader: 'Bruno Retailleau', role: 'alliance', roleLabel: 'Hükûmet Desteği' },
+        { id: 'nfp', name: 'Yeni Halk Cephesi', shortName: 'NFP', color: '#E11D48', seats: 193, leader: 'Sol İttifak', role: 'main-opposition', roleLabel: 'Ana Muhalefet' },
+        { id: 'rn', name: 'Ulusal Birlik (RN)', shortName: 'RN', color: '#1E3A8A', seats: 142, leader: 'Marine Le Pen', role: 'opposition', roleLabel: 'Muhalefet' },
+        { id: 'fr_oth', name: 'Bağımsız & Diğer', shortName: 'DİĞER', color: '#64748B', seats: 29, leader: 'Bağımsızlar', role: 'other', roleLabel: 'Diğer' },
+      ],
+    },
+    cabinet: [
+      makeSimpleMinister('fr_pm', 'Başbakan', 'Başbakan', 'François Bayrou', 'Koalisyon Koordinasyonu +6%', 'executive', 'François Bayrou'),
+      makeSimpleMinister('fr_for', 'Dışişleri Bakanı', 'Dışişleri', 'Jean-Noël Barrot', 'Akdeniz & AB Diplomasisi +9%', 'foreign', 'Jean-Noël Barrot'),
+      makeSimpleMinister('fr_def', 'Silahlı Kuvvetler Bakanı', 'Savunma', 'Sébastien Lecornu', 'Nükleer & Savunma Sanayii +10%', 'defense', 'Sébastien Lecornu'),
+      makeSimpleMinister('fr_eco', 'Ekonomi ve Maliye Bakanı', 'Ekonomi', 'Éric Lombard', 'Mali Denge +8%', 'economy', 'Éric Lombard'),
+      makeSimpleMinister('fr_int', 'İçişleri Bakanı', 'İçişleri', 'Bruno Retailleau', 'İç Güvenlik +8%', 'interior', 'Bruno Retailleau'),
+      makeSimpleMinister('fr_jus', 'Adalet Bakanı', 'Adalet', 'Gérald Darmanin', 'Kamu Düzeni +6%', 'justice', 'Gérald Darmanin'),
+    ],
+  },
+  RUS: {
+    countryId: 'RUS',
+    constitutional: {
+      officialName: 'Rusya Federasyonu',
+      governmentType: 'Merkezi Federal Cumhuriyet',
+      rulingIdeology: 'Avrasyacı Devletçilik',
+      capitalAndAdmin: 'Moskova (85+ Federal Birim)',
+      electoralSystem: '%5 Barajlı Karma Sistem',
+      nextElection: 'Mart 2030',
+      publicSupportPct: 68.4,
+      bureaucracyEfficiencyPct: 71,
+    },
+    parliament: {
+      name: 'Devlet Duması',
+      shortName: 'Duma',
+      totalSeats: 450,
+      simpleMajority: 226,
+      constitutionalMajority: 300,
+      vacantSeats: 0,
+      parties: [
+        { id: 'er', name: 'Birleşik Rusya', shortName: 'ER', color: '#2563EB', seats: 324, leader: 'Dmitri Medvedev', role: 'ruling', roleLabel: 'İktidar' },
+        { id: 'kprf', name: 'Komünist Parti (KPRF)', shortName: 'KPRF', color: '#DC2626', seats: 57, leader: 'Gennadi Züganov', role: 'main-opposition', roleLabel: 'Ana Muhalefet' },
+        { id: 'sr', name: 'Adil Rusya', shortName: 'SR', color: '#F59E0B', seats: 27, leader: 'Sergey Mironov', role: 'alliance', roleLabel: 'Destekçi' },
+        { id: 'ldpr', name: 'LDPR & Yeni Halk', shortName: 'LDPR', color: '#0EA5E9', seats: 42, leader: 'Leonid Slutski', role: 'opposition', roleLabel: 'Muhalefet' },
+      ],
+    },
+    cabinet: [
+      makeSimpleMinister('ru_pm', 'Başbakan', 'Başbakan', 'Mihail Mişustin', 'Devlet Koordinasyonu +8%', 'executive', 'Mikhail Mishustin'),
+      makeSimpleMinister('ru_for', 'Dışişleri Bakanı', 'Dışişleri', 'Sergey Lavrov', 'Avrasya Diplomasisi +10%', 'foreign', 'Sergey Lavrov'),
+      makeSimpleMinister('ru_def', 'Savunma Bakanı', 'Savunma', 'Andrey Belousov', 'Savaş Ekonomisi & Savunma +10%', 'defense', 'Andrey Belousov'),
+      makeSimpleMinister('ru_fin', 'Maliye Bakanı', 'Maliye', 'Anton Siluanov', 'Bütçe & Yaptırım Direnci +8%', 'economy', 'Anton Siluanov'),
+      makeSimpleMinister('ru_int', 'İçişleri Bakanı', 'İçişleri', 'Vladimir Kolokoltsev', 'İç Güvenlik +8%', 'interior', 'Vladimir Kolokoltsev'),
+      makeSimpleMinister('ru_en', 'Enerji Bakanı', 'Enerji', 'Sergey Tsivilev', 'Petrol & Gaz İhracatı +11%', 'industry', 'Sergey Tsivilev'),
+    ],
+  },
+  CHN: {
+    countryId: 'CHN',
+    constitutional: {
+      officialName: 'Çin Halk Cumhuriyeti',
+      governmentType: 'Tek Parti Sosyalist Cumhuriyeti',
+      rulingIdeology: 'Çin Karakterli Sosyalizm / Tekno-Kalkınma',
+      capitalAndAdmin: 'Pekin (23 Eyalet, 5 Özerk Bölge)',
+      electoralSystem: 'Ulusal Halk Kongresi Temsili',
+      nextElection: 'Mart 2028',
+      publicSupportPct: 74.2,
+      bureaucracyEfficiencyPct: 88,
+    },
+    parliament: {
+      name: 'Ulusal Halk Kongresi',
+      shortName: 'NPC',
+      totalSeats: 2977,
+      simpleMajority: 1489,
+      constitutionalMajority: 1985,
+      vacantSeats: 0,
+      parties: [
+        { id: 'ccp', name: 'Çin Komünist Partisi', shortName: 'ÇKP', color: '#DC2626', seats: 2119, leader: 'Xi Jinping', role: 'ruling', roleLabel: 'İktidar' },
+        { id: 'united_front', name: 'Birleşik Cephe & Demokratik Blok', shortName: 'BİRLEŞİK', color: '#F59E0B', seats: 858, leader: 'Danışma Konseyi', role: 'alliance', roleLabel: 'Danışma Bloku' },
+      ],
+    },
+    cabinet: [
+      makeSimpleMinister('cn_pm', 'Başbakan', 'Başbakan', 'Li Qiang', 'Sanayi & Ekonomi Koordinasyonu +9%', 'executive', 'Li Qiang'),
+      makeSimpleMinister('cn_for', 'Dışişleri Bakanı', 'Dışişleri', 'Wang Yi', 'Kuşak-Yol Diplomasisi +10%', 'foreign', 'Wang Yi'),
+      makeSimpleMinister('cn_def', 'Ulusal Savunma Bakanı', 'Savunma', 'Dong Jun', 'Donanma & Ordu Gücü +10%', 'defense', 'Dong Jun'),
+      makeSimpleMinister('cn_fin', 'Maliye Bakanı', 'Maliye', 'Lan Foan', 'Devlet Rezerv Yönetimi +9%', 'economy', 'Lan Fo\'an'),
+      makeSimpleMinister('cn_sec', 'Devlet Güvenlik Bakanı', 'Güvenlik', 'Chen Yixin', 'İstihbarat & İç Güvenlik +9%', 'interior', 'Chen Yixin'),
+      makeSimpleMinister('cn_ind', 'Sanayi ve Bilişim Bakanı', 'Sanayi', 'Jin Zhuanglong', 'Yarı İletken & Ar-Ge +12%', 'industry', 'Jin Zhuanglong'),
+    ],
+  },
+  IRN: {
+    countryId: 'IRN',
+    constitutional: {
+      officialName: 'İran İslam Cumhuriyeti',
+      governmentType: 'İslami Cumhuriyet',
+      rulingIdeology: 'Bölgesel Direniş / Pragmatik Denge',
+      capitalAndAdmin: 'Tahran (31 Eyalet)',
+      electoralSystem: 'İki Turlu Doğrudan Seçim',
+      nextElection: 'Haziran 2028',
+      publicSupportPct: 48.0,
+      bureaucracyEfficiencyPct: 64,
+    },
+    parliament: {
+      name: 'İslami Şura Meclisi',
+      shortName: 'Meclis',
+      totalSeats: 290,
+      simpleMajority: 146,
+      constitutionalMajority: 194,
+      vacantSeats: 0,
+      parties: [
+        { id: 'ir_princ', name: 'Muhafazakâr / İlke Yanlıları', shortName: 'MUH', color: '#16A34A', seats: 192, leader: 'Muhammed Bakır Kalibaf', role: 'alliance', roleLabel: 'Meclis Çoğunluğu' },
+        { id: 'ir_ref', name: 'Reformist & Ilımlı Blok', shortName: 'REF', color: '#0EA5E9', seats: 54, leader: 'Mesud Pezeşkiyan Hattı', role: 'ruling', roleLabel: 'Hükûmet Desteği' },
+        { id: 'ir_ind', name: 'Bağımsızlar & Azınlıklar', shortName: 'BAĞ', color: '#64748B', seats: 44, leader: 'Bağımsız Vekiller', role: 'other', roleLabel: 'Bağımsız' },
+      ],
+    },
+    cabinet: [
+      makeSimpleMinister('ir_vp', 'Birinci Cumhurbaşkanı Yardımcısı', 'CB Yrd.', 'Muhammed Rıza Arif', 'İdari Koordinasyon +6%', 'executive', 'Mohammad Reza Aref'),
+      makeSimpleMinister('ir_for', 'Dışişleri Bakanı', 'Dışişleri', 'Abbas Arakçi', 'Bölgesel & Nükleer Diplomasi +10%', 'foreign', 'Abbas Araghchi'),
+      makeSimpleMinister('ir_def', 'Savunma Bakanı', 'Savunma', 'Aziz Nasırzade', 'Füze & Hava Savunma +9%', 'defense', 'Aziz Nasirzadeh'),
+      makeSimpleMinister('ir_oil', 'Petrol Bakanı', 'Petrol', 'Muhsin Paknejad', 'Enerji & Petrol Üretimi +11%', 'industry', 'Mohsen Paknejad'),
+      makeSimpleMinister('ir_int', 'İçişleri Bakanı', 'İçişleri', 'İskender Mümini', 'İç Güvenlik +7%', 'interior', 'Eskandar Momeni'),
+    ],
+  },
+  ITA: {
+    countryId: 'ITA',
+    constitutional: {
+      officialName: 'İtalya Cumhuriyeti',
+      governmentType: 'Parlamenter Cumhuriyet',
+      rulingIdeology: 'Ulusal Muhafazakâr / Merkez Sağ',
+      capitalAndAdmin: 'Roma (20 Bölge)',
+      electoralSystem: '%3 Barajlı Karma Sistem',
+      nextElection: 'Eylül 2027',
+      publicSupportPct: 54.6,
+      bureaucracyEfficiencyPct: 75,
+    },
+    parliament: {
+      name: 'İtalya Temsilciler Meclisi',
+      shortName: 'Camera',
+      totalSeats: 400,
+      simpleMajority: 201,
+      constitutionalMajority: 267,
+      vacantSeats: 0,
+      parties: [
+        { id: 'fdi', name: 'İtalya\'nın Kardeşleri (FdI)', shortName: 'FdI', color: '#1D4ED8', seats: 118, leader: 'Giorgia Meloni', role: 'ruling', roleLabel: 'İktidar' },
+        { id: 'lega', name: 'Lega & Forza Italia', shortName: 'KOAL', color: '#0EA5E9', seats: 119, leader: 'M. Salvini & A. Tajani', role: 'alliance', roleLabel: 'Koalisyon' },
+        { id: 'pd', name: 'Demokratik Parti (PD)', shortName: 'PD', color: '#E11D48', seats: 70, leader: 'Elly Schlein', role: 'main-opposition', roleLabel: 'Ana Muhalefet' },
+        { id: 'm5s', name: 'Beş Yıldız & Diğer', shortName: 'M5S', color: '#F59E0B', seats: 93, leader: 'Giuseppe Conte', role: 'opposition', roleLabel: 'Muhalefet' },
+      ],
+    },
+    cabinet: [
+      makeSimpleMinister('it_for', 'Dışişleri Bakanı & Başbakan Yrd.', 'Dışişleri', 'Antonio Tajani', 'Akdeniz Diplomasisi +9%', 'foreign', 'Antonio Tajani'),
+      makeSimpleMinister('it_fin', 'Ekonomi ve Maliye Bakanı', 'Maliye', 'Giancarlo Giorgetti', 'Sanayi & Bütçe +8%', 'economy', 'Giancarlo Giorgetti'),
+      makeSimpleMinister('it_def', 'Savunma Bakanı', 'Savunma', 'Guido Crosetto', 'Savunma & Donanma +9%', 'defense', 'Guido Crosetto'),
+      makeSimpleMinister('it_int', 'İçişleri Bakanı', 'İçişleri', 'Matteo Piantedosi', 'Kamu Güvenliği +7%', 'interior', 'Matteo Piantedosi'),
+      makeSimpleMinister('it_trp', 'Altyapı ve Ulaştırma Bakanı', 'Ulaştırma', 'Matteo Salvini', 'Lojistik & Limanlar +7%', 'industry', 'Matteo Salvini'),
+    ],
+  },
+  GRC: {
+    countryId: 'GRC',
+    constitutional: {
+      officialName: 'Yunanistan Cumhuriyeti',
+      governmentType: 'Parlamenter Cumhuriyet',
+      rulingIdeology: 'Merkez Sağ / Liberal Muhafazakâr',
+      capitalAndAdmin: 'Atina (13 İdari Bölge)',
+      electoralSystem: '%3 Barajlı Güçlendirilmiş Nispi',
+      nextElection: 'Haziran 2027',
+      publicSupportPct: 49.5,
+      bureaucracyEfficiencyPct: 72,
+    },
+    parliament: {
+      name: 'Helen Parlamentosu',
+      shortName: 'Vouli',
+      totalSeats: 300,
+      simpleMajority: 151,
+      constitutionalMajority: 180,
+      vacantSeats: 0,
+      parties: [
+        { id: 'nd', name: 'Yeni Demokrasi', shortName: 'ND', color: '#2563EB', seats: 156, leader: 'Kiryakos Miçotakis', role: 'ruling', roleLabel: 'İktidar' },
+        { id: 'pasok', name: 'PASOK', shortName: 'PASOK', color: '#16A34A', seats: 32, leader: 'Nikos Andrulakis', role: 'main-opposition', roleLabel: 'Ana Muhalefet' },
+        { id: 'syriza', name: 'SYRIZA', shortName: 'SYR', color: '#9333EA', seats: 26, leader: 'Sokratis Famellos', role: 'opposition', roleLabel: 'Muhalefet' },
+        { id: 'gr_oth', name: 'KKE, Yunan Çözümü & Diğer', shortName: 'DİĞER', color: '#64748B', seats: 86, leader: 'Muhalefet Grupları', role: 'other', roleLabel: 'Diğer' },
+      ],
+    },
+    cabinet: [
+      makeSimpleMinister('gr_for', 'Dışişleri Bakanı', 'Dışişleri', 'Yorgos Yerapetritis', 'Ege & AB Diplomasisi +8%', 'foreign', 'Giorgos Gerapetritis'),
+      makeSimpleMinister('gr_def', 'Millî Savunma Bakanı', 'Savunma', 'Nikos Dendias', 'Ege Savunması +9%', 'defense', 'Nikos Dendias'),
+      makeSimpleMinister('gr_fin', 'Ulusal Ekonomi ve Maliye Bakanı', 'Maliye', 'Kostis Hacidakis', 'Bütçe & Denizcilik +8%', 'economy', 'Kostis Hatzidakis'),
+      makeSimpleMinister('gr_int', 'Vatandaşı Koruma Bakanı', 'İç Güvenlik', 'Mihalis Hrisohoidis', 'İç Güvenlik +7%', 'interior', 'Michalis Chrisochoidis'),
+    ],
+  },
+  AZE: {
+    countryId: 'AZE',
+    constitutional: {
+      officialName: 'Azerbaycan Cumhuriyeti',
+      governmentType: 'Başkanlık Cumhuriyeti',
+      rulingIdeology: 'Ulusal Kalkınmacı / Enerji Güvenliği',
+      capitalAndAdmin: 'Bakü (66 Rayon & 1 Özerk Cumhuriyet)',
+      electoralSystem: 'Tek Turlu Çoğunluk Sistemi',
+      nextElection: 'Şubat 2031',
+      publicSupportPct: 76.5,
+      bureaucracyEfficiencyPct: 74,
+    },
+    parliament: {
+      name: 'Azerbaycan Millî Meclisi',
+      shortName: 'Millî Meclis',
+      totalSeats: 125,
+      simpleMajority: 63,
+      constitutionalMajority: 83,
+      vacantSeats: 0,
+      parties: [
+        { id: 'yap', name: 'Yeni Azerbaycan Partisi', shortName: 'YAP', color: '#0EA5E9', seats: 68, leader: 'İlham Aliyev', role: 'ruling', roleLabel: 'İktidar' },
+        { id: 'az_ind', name: 'Bağımsız Milletvekilleri', shortName: 'BAĞ', color: '#14B8A6', seats: 44, leader: 'Bağımsızlar', role: 'alliance', roleLabel: 'Destekçi' },
+        { id: 'az_oth', name: 'VHP, BAXCP & Diğer', shortName: 'DİĞER', color: '#64748B', seats: 13, leader: 'Diğer Partiler', role: 'opposition', roleLabel: 'Muhalefet' },
+      ],
+    },
+    cabinet: [
+      makeSimpleMinister('az_pm', 'Başbakan', 'Başbakan', 'Ali Asadov', 'Devlet Koordinasyonu +7%', 'executive', 'Ali Asadov'),
+      makeSimpleMinister('az_for', 'Dışişleri Bakanı', 'Dışişleri', 'Ceyhun Bayramov', 'Kafkasya Diplomasisi +9%', 'foreign', 'Jeyhun Bayramov'),
+      makeSimpleMinister('az_def', 'Savunma Bakanı', 'Savunma', 'Zakir Hasanov', 'Ordu Modernizasyonu +9%', 'defense', 'Zakir Hasanov'),
+      makeSimpleMinister('az_eco', 'Ekonomi Bakanı', 'Ekonomi', 'Mikayıl Cabbarov', 'Hazar Enerji & Yatırım +9%', 'economy', 'Mikayil Jabbarov'),
+      makeSimpleMinister('az_int', 'İçişleri Bakanı', 'İçişleri', 'Vilayet Eyvazov', 'İç Güvenlik +8%', 'interior', 'Vilayat Eyvazov'),
+    ],
+  },
+};
 
-  // Generic realistic 500-seat parliament derived from partyShares if available
-  const shares = country.partyShares ?? [
-    { name: country.rulingParty, share: 52, color: '#eab308' },
-    { name: country.oppositionParties[0] ?? 'Ana Muhalefet', share: 31, color: '#38bdf8' },
-    { name: country.oppositionParties[1] ?? 'Diğer Partiler', share: 17, color: '#94a3b8' },
-  ];
-  const total = 500;
+function buildDynamicGovernanceProfile(country: CountryData): GovernanceProfile {
+  const totalSeats =
+    country.population >= 150
+      ? 500
+      : country.population >= 40
+        ? 400
+        : country.population >= 12
+          ? 250
+          : 150;
+  const simpleMajority = Math.floor(totalSeats / 2) + 1;
+  const constitutionalMajority = Math.ceil((totalSeats * 2) / 3);
+
+  const shares =
+    country.partyShares && country.partyShares.length > 0
+      ? country.partyShares
+      : [
+          { name: country.rulingParty || 'Ulusal İktidar Partisi', share: 54, color: country.color || '#2563EB' },
+          { name: 'Ana Muhalefet Bloku', share: 31, color: '#EF4444' },
+          { name: 'Bağımsız & Bölgesel', share: 15, color: '#64748B' },
+        ];
+
+  const shareTotal = shares.reduce((acc, s) => acc + Math.max(1, s.share), 0);
   let assigned = 0;
-  return shares.map((s, idx) => {
-    const seats =
-      idx === shares.length - 1
-        ? Math.max(1, total - assigned)
-        : Math.max(1, Math.round((s.share / 100) * total));
+  const parties: PoliticalPartyData[] = shares.map((s, idx) => {
+    const isLast = idx === shares.length - 1;
+    const seats = isLast
+      ? Math.max(1, totalSeats - assigned)
+      : Math.max(1, Math.round((s.share / shareTotal) * totalSeats));
     assigned += seats;
-    const bloc =
-      idx === 0
-        ? 'ruling'
-        : idx === 1
-          ? 'mainOpposition'
-          : idx === 2
-            ? 'coalition'
-            : 'minorOpposition';
+    const role: PartyRole =
+      idx === 0 ? 'ruling' : idx === 1 ? 'main-opposition' : isLast ? 'other' : 'opposition';
+    const roleLabel =
+      role === 'ruling'
+        ? 'İktidar'
+        : role === 'main-opposition'
+          ? 'Ana Muhalefet'
+          : role === 'other'
+            ? 'Diğer & Bağımsız'
+            : 'Muhalefet';
+
     return {
-      id: `p_${idx}`,
+      id: `${country.id.toLowerCase()}_p${idx}`,
       name: s.name,
-      shortName: s.name.slice(0, 4).toUpperCase(),
-      seats,
+      shortName: s.name
+        .split(/\s+/)
+        .map((w) => w[0])
+        .join('')
+        .slice(0, 4)
+        .toUpperCase(),
       color: s.color,
-      bloc,
+      seats,
+      leader: idx === 0 ? country.leaderName : `${s.name} Grubu`,
+      role,
+      roleLabel,
     };
   });
+
+  const capitalLabel = country.capitalId
+    ? country.capitalId
+        .split('_')
+        .map((w) => w.charAt(0).toLocaleUpperCase('tr-TR') + w.slice(1))
+        .join(' ')
+    : `${country.name} Başkenti`;
+
+  const bureaucracyEff = Math.max(45, Math.min(94, Math.round((country.bureaucracy ?? 168) / 2.6)));
+  const supportPct = Number(Math.max(32, Math.min(84, country.publicSupport ?? 54)).toFixed(1));
+
+  return {
+    countryId: country.id,
+    constitutional: {
+      officialName: country.name.includes('Cumhuriyeti') || country.name.includes('Krallı')
+        ? country.name
+        : `${country.name} Devleti`,
+      governmentType: country.regimeType || 'Cumhuriyet',
+      rulingIdeology: country.ideology || 'Ulusal Denge',
+      capitalAndAdmin: `${capitalLabel} (${country.region})`,
+      electoralSystem: 'Genel Seçim / Ulusal Temsil',
+      nextElection: country.nextElectionDate || '2028',
+      publicSupportPct: supportPct,
+      bureaucracyEfficiencyPct: bureaucracyEff,
+    },
+    parliament: {
+      name: `${country.name} Ulusal Parlamentosu`,
+      shortName: 'Parlamento',
+      totalSeats,
+      simpleMajority,
+      constitutionalMajority,
+      vacantSeats: 0,
+      parties,
+    },
+    cabinet: [
+      makeSimpleMinister(`${country.id}_for`, 'Dışişleri Bakanlığı', 'Dışişleri', `${country.name} Dışişleri Bakanı`, 'Diplomasi & İlişkiler +8%', 'foreign'),
+      makeSimpleMinister(`${country.id}_fin`, 'Maliye ve Hazine Bakanlığı', 'Maliye', `${country.name} Maliye Bakanı`, 'Bütçe & Gelir +8%', 'economy'),
+      makeSimpleMinister(`${country.id}_def`, 'Savunma Bakanlığı', 'Savunma', `${country.name} Savunma Bakanı`, 'Ordu & Savunma +9%', 'defense'),
+      makeSimpleMinister(`${country.id}_int`, 'İçişleri Bakanlığı', 'İçişleri', `${country.name} İçişleri Bakanı`, 'İç Güvenlik & İstikrar +7%', 'interior'),
+      makeSimpleMinister(`${country.id}_ind`, 'Sanayi ve Enerji Bakanlığı', 'Sanayi', `${country.name} Sanayi Bakanı`, 'Üretim & Enerji +8%', 'industry'),
+      makeSimpleMinister(`${country.id}_jus`, 'Adalet Bakanlığı', 'Adalet', `${country.name} Adalet Bakanı`, 'Hukuk & Kamu Düzeni +6%', 'justice'),
+    ],
+  };
 }
 
-export function getParliamentTitle(countryId: string): string {
-  switch (countryId) {
-    case 'TUR':
-      return 'TBMM (Türkiye Büyük Millet Meclisi)';
-    case 'USA':
-      return 'ABD Kongresi (Temsilciler Meclisi)';
-    case 'DEU':
-      return 'Federal Meclis (Bundestag)';
-    case 'FRA':
-      return 'Fransa Ulusal Meclisi';
-    case 'GBR':
-      return 'Birleşik Krallık Avam Kamarası';
-    case 'RUS':
-      return 'Rusya Devlet Duması';
-    default:
-      return 'Ulusal Parlamento';
-  }
-}
-
-export function getInitialNationalIndices(country: CountryData): NationalIndices {
-  if (country.id === 'TUR') {
+/** Returns complete 2026 Governance, Parliament & Cabinet profile for ANY country */
+export function getGovernanceProfile(country: CountryData): GovernanceProfile {
+  const preset = MAJOR_GOVERNANCE_PROFILES[country.id];
+  if (preset) {
+    // Return deep-cloned cabinet arrays so user edits never mutate module defaults
     return {
-      unemployment: 8.8,
-      polarization: 56,
-      internalSecurity: 76,
+      ...preset,
+      cabinet: preset.cabinet.map((m) => ({ ...m })),
     };
   }
-  return {
-    unemployment: Number(Math.max(3.2, Math.min(18.5, 11.5 - country.stability * 0.07)).toFixed(1)),
-    polarization: Math.max(18, Math.min(82, 85 - Math.round(country.stability * 0.65))),
-    internalSecurity: Math.max(35, Math.min(96, Math.round(country.stability * 0.65 + country.intelNetwork * 0.35))),
-  };
+  return buildDynamicGovernanceProfile(country);
+}
+
+/** Computes ruling coalition seat sum (ruling + alliance) */
+export function getCoalitionSeatCount(parliament: ParliamentOverview): number {
+  return parliament.parties
+    .filter((p) => p.role === 'ruling' || p.role === 'alliance')
+    .reduce((sum, p) => sum + p.seats, 0);
 }
 
 /**
- * 10 full cabinet ministries with 2026 real Turkish ministers (localized automatically for other nations)
- * and bespoke operational, procurement, recruitment, and project actions per ministry.
+ * Generates crisp semicircular (hemicycle) SVG seat dot coordinates distributed across
+ * 5 concentric rows ordered smoothly from left (ruling coalition) to right (opposition & vacant).
  */
-export const MINISTRY_DEPARTMENTS: MinistryDepartmentDef[] = [
-  {
-    id: 'interior',
-    name: 'İçişleri Bakanlığı',
-    shortName: 'İçişleri',
-    turkishMinister2026: 'Ali Yerlikaya',
-    genericTitle: 'İçişleri Bakanı',
-    mission: 'Emniyet, Jandarma ve Sahil Güvenlik üzerinden ülke geneli asayiş, organize suç ve terörle mücadele.',
-    accentColor: '#38BDF8',
-    subUnits: [
-      { id: 'egm', name: 'Emniyet Genel Müdürlüğü', role: '81 İl Asayiş & Özel Harekat', baseReadiness: 82 },
-      { id: 'jgk', name: 'Jandarma Genel Komutanlığı', role: 'Kırsal Güvenlik & KOM', baseReadiness: 85 },
-      { id: 'sgk', name: 'Sahil Güvenlik Komutanlığı', role: 'Mavi Vatan & Göç Kontrolü', baseReadiness: 78 },
-    ],
-    actions: [
-      {
-        id: 'int_op_crime',
-        ministryId: 'interior',
-        name: 'Organize Suç ve Çete Operasyonu (Mahzen)',
-        tag: 'Operasyon',
-        description: 'EGM ve Jandarma KOM birimleriyle 81 ilde eşzamanlı organize suç örgütü ve uyuşturucu şebekesi baskını.',
-        costTreasury: 65,
-        costIntel: 4,
-        effects: { securityDelta: 8, supportDelta: 5, stabilityDelta: 4, polarizationDelta: -3 },
-      },
-      {
-        id: 'int_op_terror',
-        ministryId: 'interior',
-        name: 'Sınır İçi Terörle Mücadele Harekatı (Kıran)',
-        tag: 'Operasyon',
-        description: 'Jandarma Özel Harekat (JÖH) ve Polis Özel Harekat (PÖH) ile kırsal ve sınır hattında kapsamlı güvenlik harekatı.',
-        costTreasury: 85,
-        costIntel: 6,
-        effects: { securityDelta: 11, stabilityDelta: 6, supportDelta: 4, militaryDelta: 2 },
-      },
-      {
-        id: 'int_buy_armor_uav',
-        ministryId: 'interior',
-        name: 'Zırhlı Araç, İHA ve KGYS/MOBESE Alımı',
-        tag: 'Alım & Tedarik',
-        description: 'Ejder Yalçın/Kirpi zırhlıları, yerli keşif İHA\'ları ve yapay zeka destekli şehir izleme kameraları tedarik eder.',
-        costTreasury: 120,
-        maxExecutions: 4,
-        effects: { securityDelta: 7, intelDelta: 6, techDelta: 2, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'int_recruit_staff',
-        ministryId: 'interior',
-        name: 'Polis, Jandarma ve Sahil Güvenlik Personel Alımı',
-        tag: 'Personel',
-        description: 'Yeni 15.000 emniyet, jandarma uzman erbaş ve sahil güvenlik personeli istihdam ederek devriye kapasitesini artırır.',
-        costTreasury: 90,
-        costManpower: 3500,
-        maxExecutions: 4,
-        effects: { securityDelta: 6, unemploymentDelta: -0.7, stabilityDelta: 3, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'int_coast_border',
-        ministryId: 'interior',
-        name: 'Asayiş & Sahil Güvenlik Tedbir Paketi',
-        tag: 'Tedbir',
-        description: 'Kıyı şeridinde düzensiz göç önleme devriyelerini ve büyükşehir gece asayiş uygulamalarını üst seviyeye çıkarır.',
-        costTreasury: 70,
-        effects: { securityDelta: 6, supportDelta: 4, polarizationDelta: -2 },
-      },
-    ],
-  },
-  {
-    id: 'defense',
-    name: 'Milli Savunma Bakanlığı',
-    shortName: 'Milli Savunma',
-    turkishMinister2026: 'Yaşar Güler',
-    genericTitle: 'Savunma Bakanı',
-    mission: 'Silahlı Kuvvetlerin caydırıcılığı, stratejik silah tedariki ve sınır ötesi harekat hazırlığı.',
-    accentColor: '#ef4444',
-    subUnits: [
-      { id: 'kkk', name: 'Kara Kuvvetleri', role: 'Mekanize & Komando Kolorduları', baseReadiness: 86 },
-      { id: 'hvkk', name: 'Hava Kuvvetleri', role: 'Muharip Filo & Hava Savunma', baseReadiness: 80 },
-      { id: 'dzkk', name: 'Deniz Kuvvetleri', role: 'Fırkateyn, Denizaltı & SİDA', baseReadiness: 83 },
-    ],
-    actions: [
-      {
-        id: 'def_buy_siha_kaan',
-        ministryId: 'defense',
-        name: 'SİHA Filosu & Çelik Kubbe Hava Savunma Tedariki',
-        tag: 'Alım & Tedarik',
-        description: 'SİPER/HİSAR hava savunma bataryaları ile Akıncı/TB3 taarruz İHA filolarını envantere katar.',
-        costTreasury: 160,
-        maxExecutions: 4,
-        effects: { militaryDelta: 9, securityDelta: 5, techDelta: 4, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'def_buy_altay',
-        ministryId: 'defense',
-        name: 'Ana Muharebe Tankı & Fırtına Obüs Modernizasyonu',
-        tag: 'Alım & Tedarik',
-        description: 'Zırhlı tugaylara yeni nesil yerli tank ve akıllı topçu mühimmatı sevkiyatı gerçekleştirir.',
-        costTreasury: 145,
-        maxExecutions: 4,
-        effects: { militaryDelta: 8, stabilityDelta: 2, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'def_navy_milgem',
-        ministryId: 'defense',
-        name: 'MİLGEM Fırkateyn & Yeni Tip Denizaltı İnşası',
-        tag: 'Proje',
-        description: 'Donanmanın Doğu Akdeniz ve Karadeniz caydırıcılığını büyüten yerli savaş gemisi programını hızlandırır.',
-        costTreasury: 175,
-        maxExecutions: 3,
-        effects: { militaryDelta: 10, diplomacyDelta: 3, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'def_joint_drill',
-        ministryId: 'defense',
-        name: 'Geniş Çaplı Müşterek Ordu Tatbikatı',
-        tag: 'Operasyon',
-        description: 'Kara, hava ve deniz unsurlarının koordinasyonunu test ederek komuta kabiliyetini ve uluslararası caydırıcılığı artırır.',
-        costTreasury: 75,
-        effects: { militaryDelta: 5, supportDelta: 3, securityDelta: 3 },
-      },
-    ],
-  },
-  {
-    id: 'treasury',
-    name: 'Hazine ve Maliye Bakanlığı',
-    shortName: 'Hazine',
-    turkishMinister2026: 'Mehmet Şimşek',
-    genericTitle: 'Maliye Bakanı',
-    mission: 'Fiyat istikrarı, kamu mali disiplini, uluslararası kredi notu ve vergi tahsilatı.',
-    accentColor: '#EAB308',
-    subUnits: [
-      { id: 'gib', name: 'Gelir İdaresi Başkanlığı', role: 'Dijital Vergi Tahsilatı', baseReadiness: 79 },
-      { id: 'masak', name: 'MASAK', role: 'Mali Suçları Araştırma', baseReadiness: 81 },
-      { id: 'tcmb', name: 'Ekonomi Koordinasyon', role: 'Rezerv & Kur İstikrarı', baseReadiness: 74 },
-    ],
-    actions: [
-      {
-        id: 'trs_disinflation',
-        ministryId: 'treasury',
-        name: 'Mali Disiplin ve Enflasyonla Mücadele Programı',
-        tag: 'Tedbir',
-        description: 'Kamuda tasarruf tedbirleri ve sıkı para eşgüdümü ile enflasyon beklentilerini belirgin biçimde düşürür.',
-        costTreasury: 50,
-        effects: { inflationDelta: -3.4, stabilityDelta: 4, supportDelta: -2, diplomacyDelta: 3 },
-      },
-      {
-        id: 'trs_tax_audit',
-        ministryId: 'treasury',
-        name: 'MASAK Kayıt Dışı Ekonomi & Vergi Operasyonu',
-        tag: 'Operasyon',
-        description: 'Büyük ölçekli vergi kaçağı ve kara para akışına karşı yapay zeka destekli mali denetim başlatır.',
-        costTreasury: 35,
-        effects: { treasuryDelta: 175, securityDelta: 3, supportDelta: 2, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'trs_gold_reserve',
-        ministryId: 'treasury',
-        name: 'Altın Rezervi ve Kredi Notu Takviyesi',
-        tag: 'Proje',
-        description: 'Merkez Bankası brüt rezervlerini güçlendirerek dış borçlanma maliyetini ve risk primini aşağı çeker.',
-        costTreasury: 110,
-        maxExecutions: 3,
-        effects: { stabilityDelta: 6, inflationDelta: -1.5, gdpDelta: 35, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'trs_export_credit',
-        ministryId: 'treasury',
-        name: 'Üretim ve İstihdam Destek Kredi Paketi',
-        tag: 'Proje',
-        description: 'Reel sektöre hedefli yatırım kredisi açarak işsizliği azaltır ve GSYİH büyümesini hızlandırır.',
-        costTreasury: 130,
-        effects: { unemploymentDelta: -1.3, gdpDelta: 45, supportDelta: 4 },
-      },
-    ],
-  },
-  {
-    id: 'foreign',
-    name: 'Dışişleri Bakanlığı',
-    shortName: 'Dışişleri',
-    turkishMinister2026: 'Hakan Fidan',
-    genericTitle: 'Dışişleri Bakanı',
-    mission: 'Çok boyutlu diplomasi, bölgesel kriz arabuluculuğu, konsolosluk ağı ve uluslararası ittifaklar.',
-    accentColor: '#60a5fa',
-    subUnits: [
-      { id: 'emb', name: 'Dış Temsilcilik Ağı', role: '260+ Büyükelçilik & Misyon', baseReadiness: 88 },
-      { id: 'str', name: 'Stratejik Araştırmalar', role: 'Bölgesel Diplomasi & Kriz', baseReadiness: 84 },
-    ],
-    actions: [
-      {
-        id: 'for_summit',
-        ministryId: 'foreign',
-        name: 'Bölgesel Barış & Diplomasi Zirvesi Düzenle',
-        tag: 'Operasyon',
-        description: 'Başkentte uluslararası liderler zirvesi düzenleyerek diplomasi puanını ve devlet prestijini yükseltir.',
-        costTreasury: 90,
-        effects: { diplomacyDelta: 12, stabilityDelta: 3, supportDelta: 3 },
-      },
-      {
-        id: 'for_embassies',
-        ministryId: 'foreign',
-        name: 'Yeni Büyükelçilikler ve Ticari Ataşelikler Aç',
-        tag: 'Proje',
-        description: 'Afrika, Asya ve Latin Amerika\'da yeni diplomatik temsilcilikler kurarak ticari ve diplomatik etkiyi genişletir.',
-        costTreasury: 105,
-        maxExecutions: 4,
-        effects: { diplomacyDelta: 9, gdpDelta: 25, intelDelta: 3, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'for_public_diplo',
-        ministryId: 'foreign',
-        name: 'Uluslararası Lobi ve Kamu Diplomasisi Atağı',
-        tag: 'Tedbir',
-        description: 'Küresel düşünce kuruluşları ve uluslararası medyada ülkenin stratejik tezlerini güçlendirir.',
-        costTreasury: 80,
-        effects: { diplomacyDelta: 8, polarizationDelta: -2, intelDelta: 4 },
-      },
-    ],
-  },
-  {
-    id: 'justice',
-    name: 'Adalet Bakanlığı',
-    shortName: 'Adalet',
-    turkishMinister2026: 'Yılmaz Tunç',
-    genericTitle: 'Adalet Bakanı',
-    mission: 'Hukuk güvenliği, dijital UYAP yargı altyapısı, mahkeme kapasitesi ve infaz sistemi yönetimi.',
-    accentColor: '#a78bfa',
-    subUnits: [
-      { id: 'uyap', name: 'UYAP Dijital Yargı', role: 'Elektronik Dava & Dosya Ağı', baseReadiness: 83 },
-      { id: 'savci', name: 'Cumhuriyet Başsavcılıkları', role: 'Soruşturma & İhtisas Mahkemeleri', baseReadiness: 77 },
-    ],
-    actions: [
-      {
-        id: 'jus_uyap_ai',
-        ministryId: 'justice',
-        name: 'Yapay Zeka Destekli UYAP Hızlandırma Projesi',
-        tag: 'Proje',
-        description: 'Dava sürelerini %35 kısaltan dijital içtihat ve elektronik tebligat sistemini devreye alır.',
-        costTreasury: 85,
-        maxExecutions: 3,
-        effects: { stabilityDelta: 5, securityDelta: 4, polarizationDelta: -3, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'jus_recruit_judges',
-        ministryId: 'justice',
-        name: 'Hakim, Savcı ve Adliye Personeli Alımı',
-        tag: 'Personel',
-        description: 'Yeni ihtisas mahkemeleri kurarak dosya birikimini eritir ve vatandaşın hukuk güvenliğini artırır.',
-        costTreasury: 95,
-        maxExecutions: 3,
-        effects: { stabilityDelta: 5, supportDelta: 4, unemploymentDelta: -0.5, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'jus_anti_corruption',
-        ministryId: 'justice',
-        name: 'Yolsuzluk ve Mali Suçlar Özel Soruşturma Birimi',
-        tag: 'Operasyon',
-        description: 'Kamu ihaleleri ve mali suçlarda şeffaf yargı denetimi başlatarak toplumsal güveni güçlendirir.',
-        costTreasury: 60,
-        effects: { supportDelta: 6, polarizationDelta: -5, securityDelta: 5 },
-      },
-    ],
-  },
-  {
-    id: 'education',
-    name: 'Milli Eğitim Bakanlığı',
-    shortName: 'Eğitim',
-    turkishMinister2026: 'Yusuf Tekin',
-    genericTitle: 'Eğitim Bakanı',
-    mission: 'Nitelikli insan kaynağı, öğretmen istihdamı, STEM/teknoloji okulları ve mesleki eğitim.',
-    accentColor: '#34d399',
-    subUnits: [
-      { id: 'stem', name: 'Fen & Teknoloji Liseleri', role: 'Mühendislik & Kodlama Altyapısı', baseReadiness: 76 },
-      { id: 'meslek', name: 'Mesleki Teknik Eğitim', role: 'Sanayi İşgücü Yetiştirme', baseReadiness: 74 },
-    ],
-    actions: [
-      {
-        id: 'edu_stem_labs',
-        ministryId: 'education',
-        name: '81 İlde Yapay Zeka ve Robotik Laboratuvarı Kur',
-        tag: 'Proje',
-        description: 'Devlet okullarına yeni nesil bilgisayar, robotik ve yazılım atölyeleri kurarak uzun vadeli teknoloji sıçraması sağlar.',
-        costTreasury: 115,
-        maxExecutions: 4,
-        effects: { techDelta: 9, supportDelta: 4, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'edu_teachers',
-        ministryId: 'education',
-        name: '25.000 Öğretmen Ataması ve Derslik Yatırımı',
-        tag: 'Personel',
-        description: 'Sınıf mevcutlarını düşürür, genç işsizliğini azaltır ve ailelerin hükümete güvenini yükseltir.',
-        costTreasury: 125,
-        maxExecutions: 4,
-        effects: { supportDelta: 7, unemploymentDelta: -1.0, stabilityDelta: 4, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'edu_vocational',
-        ministryId: 'education',
-        name: 'OSB-Meslek Lisesi Doğrudan İstihdam Köprüsü',
-        tag: 'Tedbir',
-        description: 'Mezun öğrencilere sanayi bölgelerinde iş garantili teknik eğitim vererek nitelikli işgücü açığını kapatır.',
-        costTreasury: 80,
-        effects: { unemploymentDelta: -1.2, gdpDelta: 25, techDelta: 3 },
-      },
-    ],
-  },
-  {
-    id: 'health',
-    name: 'Sağlık Bakanlığı',
-    shortName: 'Sağlık',
-    turkishMinister2026: 'Kemal Memişoğlu',
-    genericTitle: 'Sağlık Bakanı',
-    mission: 'Şehir hastaneleri, yerli ilaç/aşı üretimi, acil sağlık filosu ve halk sağlığı güvenliği.',
-    accentColor: '#2dd4bf',
-    subUnits: [
-      { id: 'sh', name: 'Şehir Hastaneleri Ağı', role: 'Yüksek Teknoloji Tedavi', baseReadiness: 84 },
-      { id: 'acil', name: '112 Acil & Hava Ambulans', role: 'Hızlı Müdahale Filosu', baseReadiness: 82 },
-    ],
-    actions: [
-      {
-        id: 'hea_hospitals',
-        ministryId: 'health',
-        name: 'Yeni Şehir Hastanesi ve Yoğun Bakım Kapasitesi',
-        tag: 'Proje',
-        description: 'Bölgesel sağlık altyapısını modernize ederek randevu sürelerini kısaltır ve halk desteğini artırır.',
-        costTreasury: 130,
-        maxExecutions: 4,
-        effects: { supportDelta: 7, stabilityDelta: 5, manpowerDelta: 3000, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'hea_pharma',
-        ministryId: 'health',
-        name: 'Yerli Biyoteknoloji, İlaç ve Aşı Üretim Tesisi',
-        tag: 'Alım & Tedarik',
-        description: 'Stratejik ilaçlarda dışa bağımlılığı azaltır, sağlık ihracatı ve Ar-Ge kapasitesini büyütür.',
-        costTreasury: 115,
-        maxExecutions: 3,
-        effects: { techDelta: 6, gdpDelta: 20, stabilityDelta: 3, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'hea_staff_heli',
-        ministryId: 'health',
-        name: 'Hekim/Hemşire Alımı ve Ambulans Helikopter Filosu',
-        tag: 'Personel',
-        description: 'Kırsal bölgelerde acil müdahale süresini yarıya indirir ve sağlık personelini güçlendirir.',
-        costTreasury: 95,
-        effects: { supportDelta: 5, unemploymentDelta: -0.7, securityDelta: 2 },
-      },
-    ],
-  },
-  {
-    id: 'industry',
-    name: 'Sanayi ve Teknoloji Bakanlığı',
-    shortName: 'Sanayi & Tek.',
-    turkishMinister2026: 'Mehmet Fatih Kacır',
-    genericTitle: 'Sanayi ve Teknoloji Bakanı',
-    mission: 'Yüksek teknoloji üretimi, TOGG/elektrikli araç ekosistemi, Teknoparklar ve Milli Teknoloji Hamlesi.',
-    accentColor: '#0ea5e9',
-    subUnits: [
-      { id: 'tubitak', name: 'TÜBİTAK & Teknoparklar', role: 'Milli Ar-Ge & Çip Tasarımı', baseReadiness: 82 },
-      { id: 'osb', name: 'Organize Sanayi Bölgeleri', role: 'İhracat & Yüksek Teknoloji', baseReadiness: 80 },
-    ],
-    actions: [
-      {
-        id: 'ind_gigafactory',
-        ministryId: 'industry',
-        name: 'Elektrikli Araç & Batarya Gigafactory Yatırımı',
-        tag: 'Proje',
-        description: 'Yerli otomotiv ve batarya üretim kapasitesini ikiye katlayarak teknoloji ihracatında sıçrama yaratır.',
-        costTreasury: 155,
-        maxExecutions: 3,
-        effects: { gdpDelta: 55, techDelta: 8, unemploymentDelta: -1.1, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'ind_chip_rd',
-        ministryId: 'industry',
-        name: 'Milli Çip ve Süper Bilgisayar Merkezi',
-        tag: 'Alım & Tedarik',
-        description: 'Savunma, yapay zeka ve telekom için yerli mikroişlemci laboratuvarları kurar.',
-        costTreasury: 140,
-        maxExecutions: 4,
-        effects: { techDelta: 11, militaryDelta: 3, intelDelta: 3, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'ind_osb_expand',
-        ministryId: 'industry',
-        name: 'Yeni Mega Endüstri Bölgesi ve İhracat Teşviki',
-        tag: 'Proje',
-        description: 'Anadolu\'da yeni teknoloji yoğun OSB\'ler açarak kalıcı istihdam ve bütçe geliri oluşturur.',
-        costTreasury: 120,
-        effects: { unemploymentDelta: -1.4, gdpDelta: 40, supportDelta: 4 },
-      },
-    ],
-  },
-  {
-    id: 'energy',
-    name: 'Enerji ve Tabii Kaynaklar Bakanlığı',
-    shortName: 'Enerji',
-    turkishMinister2026: 'Alparslan Bayraktar',
-    genericTitle: 'Enerji Bakanı',
-    mission: 'Enerji bağımsızlığı, Karadeniz doğalgaz üretimi, yenilenebilir enerji, nükleer ve stratejik madenler.',
-    accentColor: '#f97316',
-    subUnits: [
-      { id: 'tpao', name: 'TPAO Sondaj Filosu', role: 'Derin Deniz Doğalgaz & Petrol', baseReadiness: 85 },
-      { id: 'yen', name: 'Yenilenebilir & Nükleer', role: 'Güneş, Rüzgar & Baz Yük', baseReadiness: 79 },
-    ],
-    actions: [
-      {
-        id: 'ene_drilling',
-        ministryId: 'energy',
-        name: 'Karadeniz & Gabar Yeni Sondaj Operasyonu',
-        tag: 'Operasyon',
-        description: 'Yerli doğalgaz ve petrol üretimini artırarak enerji ithalat faturasını ve cari açığı düşürür.',
-        costTreasury: 145,
-        maxExecutions: 4,
-        effects: { treasuryDelta: 90, inflationDelta: -1.6, gdpDelta: 40, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'ene_solar_wind',
-        ministryId: 'energy',
-        name: 'YEKA Güneş ve Rüzgar Enerjisi Mega Sahaları',
-        tag: 'Proje',
-        description: 'Temiz elektrik üretim kapasitesini artırarak sanayi enerji maliyetlerini kalıcı olarak ucuzlatır.',
-        costTreasury: 125,
-        maxExecutions: 4,
-        effects: { inflationDelta: -1.3, gdpDelta: 30, supportDelta: 3, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'ene_storage',
-        ministryId: 'energy',
-        name: 'Stratejik Doğalgaz Depolama & Şebeke Güçlendirme',
-        tag: 'Alım & Tedarik',
-        description: 'Kış ayları ve jeopolitik krizlere karşı yeraltı enerji rezerv kapasitesini maksimuma çıkarır.',
-        costTreasury: 110,
-        effects: { stabilityDelta: 5, securityDelta: 4, diplomacyDelta: 3 },
-      },
-    ],
-  },
-  {
-    id: 'transport',
-    name: 'Ulaştırma ve Altyapı Bakanlığı',
-    shortName: 'Ulaştırma',
-    turkishMinister2026: 'Abdulkadir Uraloğlu',
-    genericTitle: 'Ulaştırma Bakanı',
-    mission: 'Yüksek Hızlı Tren ağları, stratejik limanlar, Orta Koridor lojistiği ve 5G haberleşme omurgası.',
-    accentColor: '#38bdf8',
-    subUnits: [
-      { id: 'tcdd', name: 'TCDD Yüksek Hızlı Tren', role: 'Ulusal Demiryolu & Lojistik', baseReadiness: 80 },
-      { id: 'liman', name: 'Limanlar & 5G Omurga', role: 'Deniz Ticareti & Fiber Ağ', baseReadiness: 83 },
-    ],
-    actions: [
-      {
-        id: 'trn_yht',
-        ministryId: 'transport',
-        name: 'Yüksek Hızlı Tren (YHT) Yeni Hat İnşası',
-        tag: 'Proje',
-        description: 'Büyükşehirleri ve üretim merkezlerini birbirine bağlayan yeni hızlı tren ve yük koridorları açar.',
-        costTreasury: 150,
-        maxExecutions: 4,
-        effects: { gdpDelta: 45, supportDelta: 6, unemploymentDelta: -1.0, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'trn_ports',
-        ministryId: 'transport',
-        name: 'Stratejik Konteyner Limanı & Orta Koridor Üssü',
-        tag: 'Proje',
-        description: 'Akdeniz ve Karadeniz ticaret hacmini katlayarak ülkeyi kıtalararası lojistik merkezi yapar.',
-        costTreasury: 135,
-        maxExecutions: 3,
-        effects: { gdpDelta: 50, treasuryDelta: 65, diplomacyDelta: 3, ministryLevelDelta: 1 },
-      },
-      {
-        id: 'trn_5g_fiber',
-        ministryId: 'transport',
-        name: 'Ulusal 5G ve Fiber Haberleşme Omurgası',
-        tag: 'Alım & Tedarik',
-        description: '81 ilde yüksek hızlı 5G ve yerli uydu haberleşmesi kurarak dijital ekonomiyi hızlandırır.',
-        costTreasury: 110,
-        maxExecutions: 3,
-        effects: { techDelta: 7, securityDelta: 3, supportDelta: 4, ministryLevelDelta: 1 },
-      },
-    ],
-  },
-];
+export function computeHemicycleDots(
+  parliament: ParliamentOverview,
+  targetDotCount = 120
+): HemicycleDot[] {
+  const totalSeats = Math.max(1, parliament.totalSeats);
+  const dotTotal = Math.min(totalSeats, targetDotCount);
 
-export function getMinisterDisplayName(dept: MinistryDepartmentDef, countryId: string): string {
-  if (countryId === 'TUR') {
-    return dept.turkishMinister2026;
+  // Proportional dot allocation preserving exact seat ratios
+  const items: Array<{ partyId: string; partyName: string; color: string; seats: number; isVacant: boolean }> = [
+    ...parliament.parties.map((p) => ({
+      partyId: p.id,
+      partyName: p.name,
+      color: p.color,
+      seats: p.seats,
+      isVacant: false,
+    })),
+  ];
+  if (parliament.vacantSeats > 0) {
+    items.push({
+      partyId: 'vacant',
+      partyName: 'Boş Sandalye',
+      color: '#334155',
+      seats: parliament.vacantSeats,
+      isVacant: true,
+    });
   }
-  const overrides: Record<string, Partial<Record<MinistryId, string>>> = {
-    USA: {
-      interior: 'Kristi Noem',
-      defense: 'Pete Hegseth',
-      treasury: 'Scott Bessent',
-      foreign: 'Marco Rubio',
-      justice: 'Pam Bondi',
-      education: 'Linda McMahon',
-      health: 'Robert F. Kennedy Jr.',
-      industry: 'Howard Lutnick',
-      energy: 'Chris Wright',
-      transport: 'Sean Duffy',
-    },
-    DEU: {
-      interior: 'Alexander Dobrindt',
-      defense: 'Boris Pistorius',
-      treasury: 'Lars Klingbeil',
-      foreign: 'Johann Wadephul',
-      justice: 'Stefanie Hubig',
-    },
-    FRA: {
-      interior: 'Bruno Retailleau',
-      defense: 'Sébastien Lecornu',
-      treasury: 'Éric Lombard',
-      foreign: 'Jean-Noël Barrot',
-      justice: 'Gérald Darmanin',
-    },
-    GBR: {
-      interior: 'Yvette Cooper',
-      defense: 'John Healey',
-      treasury: 'Rachel Reeves',
-      foreign: 'David Lammy',
-      justice: 'Shabana Mahmood',
-    },
-    RUS: {
-      interior: 'Vladimir Kolokoltsev',
-      defense: 'Andrey Belousov',
-      treasury: 'Anton Siluanov',
-      foreign: 'Sergey Lavrov',
-      energy: 'Sergey Tsivilyov',
-    },
-  };
-  return overrides[countryId]?.[dept.id] ?? `${dept.shortName} Bakanı`;
-}
 
-export function getInitialMinistryBudgets(): Record<MinistryId, number> {
-  return {
-    interior: 65,
-    defense: 75,
-    treasury: 60,
-    foreign: 55,
-    justice: 55,
-    education: 60,
-    health: 65,
-    industry: 60,
-    energy: 65,
-    transport: 60,
-  };
-}
+  const allocated = items.map((item) => {
+    const exact = (item.seats / totalSeats) * dotTotal;
+    const base = Math.max(item.seats > 0 ? 1 : 0, Math.floor(exact));
+    return { item, count: base, frac: exact - base };
+  });
 
-export function getInitialMinistryLevels(): Record<MinistryId, number> {
-  return {
-    interior: 1,
-    defense: 1,
-    treasury: 1,
-    foreign: 1,
-    justice: 1,
-    education: 1,
-    health: 1,
-    industry: 1,
-    energy: 1,
-    transport: 1,
-  };
+  let currentSum = allocated.reduce((acc, a) => acc + a.count, 0);
+  while (currentSum < dotTotal) {
+    allocated.sort((a, b) => b.frac - a.frac);
+    allocated[0].count += 1;
+    allocated[0].frac = -1;
+    currentSum += 1;
+  }
+  while (currentSum > dotTotal) {
+    const reducible = allocated.filter((a) => a.count > 1).sort((a, b) => a.frac - b.frac);
+    if (reducible.length === 0) break;
+    reducible[0].count -= 1;
+    currentSum -= 1;
+  }
+
+  // Restore original coalition-to-opposition ordering
+  const orderMap = new Map(items.map((it, idx) => [it.partyId, idx]));
+  allocated.sort((a, b) => (orderMap.get(a.item.partyId) ?? 0) - (orderMap.get(b.item.partyId) ?? 0));
+
+  const flatSlots: Array<{ partyId: string; partyName: string; color: string; isVacant: boolean }> = [];
+  for (const a of allocated) {
+    for (let i = 0; i < a.count; i++) {
+      flatSlots.push({
+        partyId: a.item.partyId,
+        partyName: a.item.partyName,
+        color: a.item.color,
+        isVacant: a.item.isVacant,
+      });
+    }
+  }
+
+  // 5 concentric semicircular rows (radii 56..112 in a 260x142 viewBox, centered at x=130, y=130)
+  const radii = [56, 70, 84, 98, 112];
+  const radiusSum = radii.reduce((s, r) => s + r, 0);
+  const rowCounts = radii.map((r) => Math.max(6, Math.round((r / radiusSum) * flatSlots.length)));
+  let rowTotal = rowCounts.reduce((s, c) => s + c, 0);
+  while (rowTotal < flatSlots.length) {
+    rowCounts[rowCounts.length - 1] += 1;
+    rowTotal += 1;
+  }
+  while (rowTotal > flatSlots.length) {
+    rowCounts[rowCounts.length - 1] -= 1;
+    rowTotal -= 1;
+  }
+
+  // Generate raw (angle, rowIdx, x, y) coordinates and sort by angle DESC (left PI -> right 0) so
+  // each party forms clean wedge sectors across all rows!
+  const cx = 130;
+  const cy = 130;
+  const coords: Array<{ angle: number; rowIdx: number; x: number; y: number }> = [];
+  for (let rowIdx = 0; rowIdx < radii.length; rowIdx++) {
+    const r = radii[rowIdx];
+    const count = rowCounts[rowIdx];
+    for (let i = 0; i < count; i++) {
+      const t = count === 1 ? 0.5 : i / (count - 1);
+      const angle = Math.PI - t * Math.PI; // PI (left) -> 0 (right)
+      coords.push({
+        angle,
+        rowIdx,
+        x: Number((cx + Math.cos(angle) * r).toFixed(2)),
+        y: Number((cy - Math.sin(angle) * r).toFixed(2)),
+      });
+    }
+  }
+
+  coords.sort((a, b) => b.angle - a.angle || a.rowIdx - b.rowIdx);
+
+  return coords.slice(0, flatSlots.length).map((pt, i) => ({
+    x: pt.x,
+    y: pt.y,
+    color: flatSlots[i].color,
+    partyId: flatSlots[i].partyId,
+    partyName: flatSlots[i].partyName,
+    isVacant: flatSlots[i].isVacant,
+  }));
 }
