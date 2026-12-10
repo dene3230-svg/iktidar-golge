@@ -1,104 +1,14 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useMemo, useState } from 'react';
 import {
   computeHemicycleDots,
   getCoalitionSeatCount,
   type ParliamentOverview,
-  type PoliticalPartyData,
 } from '../game/governanceData';
-import {
-  getCachedWikiImage,
-  isImageCachedLoaded,
-  preloadImageUrl,
-  resolveWikipediaImage,
-} from '../services/imageCache';
+import { PartyLogoBadge } from './PartyLogoBadge';
 
 interface ParliamentHemicycleProps {
   parliament: ParliamentOverview;
 }
-
-const PartyEmblem: React.FC<{ party: PoliticalPartyData }> = React.memo(({ party }) => {
-  const wikiKey = `party:${party.id}`;
-  const getInstant = (): string | null => {
-    if (party.logoUrl && isImageCachedLoaded(party.logoUrl)) return party.logoUrl;
-    const cached = getCachedWikiImage(wikiKey);
-    if (cached && isImageCachedLoaded(cached)) return cached;
-    return null;
-  };
-
-  const [readySrc, setReadySrc] = useState<string | null>(getInstant);
-
-  useEffect(() => {
-    let alive = true;
-    const instant = getInstant();
-    if (instant) {
-      setReadySrc(instant);
-      return;
-    }
-    setReadySrc(null);
-
-    (async () => {
-      if (party.logoUrl) {
-        const ok = await preloadImageUrl(party.logoUrl, 3000);
-        if (!alive) return;
-        if (ok) {
-          setReadySrc(party.logoUrl);
-          return;
-        }
-      }
-      if (party.wikiTitle) {
-        const wikiUrl = await resolveWikipediaImage(
-          wikiKey,
-          [{ lang: 'en', title: party.wikiTitle }],
-          2800
-        );
-        if (!alive || !wikiUrl) return;
-        const ok = await preloadImageUrl(wikiUrl, 3000);
-        if (alive && ok) {
-          setReadySrc(wikiUrl);
-        }
-      }
-    })();
-
-    return () => {
-      alive = false;
-    };
-  }, [party.id, party.logoUrl, party.wikiTitle, wikiKey]);
-
-  if (readySrc) {
-    return (
-      <div
-        className="flex h-7 w-7 shrink-0 items-center justify-center overflow-hidden rounded-md border bg-white/95 p-0.5"
-        style={{ borderColor: `${party.color}88` }}
-      >
-        <img
-          src={readySrc}
-          alt={`${party.name} logosu`}
-          referrerPolicy="no-referrer"
-          loading="lazy"
-          decoding="async"
-          onError={() => setReadySrc(null)}
-          className="h-full w-full object-contain"
-        />
-      </div>
-    );
-  }
-
-  return (
-    <div
-      className="flex h-7 w-7 shrink-0 items-center justify-center rounded-md border text-[9px] font-bold tracking-tight text-white shadow-inner"
-      style={{
-        backgroundColor: `${party.color}28`,
-        borderColor: `${party.color}99`,
-        color: '#f8fafc',
-      }}
-      aria-hidden="true"
-    >
-      <span className="truncate px-0.5">{party.shortName.slice(0, 4)}</span>
-    </div>
-  );
-});
-
-PartyEmblem.displayName = 'PartyEmblem';
 
 export const ParliamentHemicycle: React.FC<ParliamentHemicycleProps> = React.memo(
   ({ parliament }) => {
@@ -315,7 +225,14 @@ export const ParliamentHemicycle: React.FC<ParliamentHemicycleProps> = React.mem
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2.5">
-                  <PartyEmblem party={party} />
+                  <PartyLogoBadge
+                    partyId={party.id}
+                    customLogoUrl={party.logoUrl}
+                    customWikiTitle={party.wikiTitle}
+                    customName={party.name}
+                    customColor={party.color}
+                    size="sm"
+                  />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span

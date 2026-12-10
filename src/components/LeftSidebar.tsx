@@ -8,21 +8,36 @@ import {
   Swords,
   X,
 } from 'lucide-react';
+import type { AiWorldEconomyStore } from '../game/aiWorldEconomyStore';
+import type { MapBuildToolId } from '../game/economyData';
 import type { EconomyStore } from '../game/economyStore';
 import { SIDEBAR_MODULES } from '../game/gameClock';
+import type { IdeologyStore } from '../game/ideologyStore';
+import type { LegislationStore } from '../game/legislationStore';
+import type { MilitaryStore } from '../game/militaryStore';
 import type { MinistryStore } from '../game/ministryStore';
 import type { CountryData, SidebarModuleId } from '../types/game';
 import { CountryFlag } from './CountryFlag';
+import { EconomyPanel } from './EconomyPanel';
 import { GovernancePanel } from './GovernancePanel';
+import { MilitaryPanel } from './MilitaryPanel';
 import { MinistriesPanel } from './MinistriesPanel';
 
 interface LeftSidebarProps {
   playerCountry: CountryData;
   economyStore: EconomyStore;
+  aiWorldStore?: AiWorldEconomyStore;
   ministryStore: MinistryStore;
+  legislationStore: LegislationStore;
+  ideologyStore: IdeologyStore;
+  militaryStore: MilitaryStore;
+  selectedBrigadeId: string | null;
+  onSelectBrigade: (id: string | null) => void;
+  onFocusCoords: (lon: number, lat: number, zoom?: number) => void;
   activeModule: SidebarModuleId | null;
   onToggleModule: (id: SidebarModuleId) => void;
   onCloseModule: () => void;
+  onEnterMapConstruction: (tool: MapBuildToolId) => void;
 }
 
 function renderModuleIcon(id: SidebarModuleId, className: string) {
@@ -46,10 +61,18 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(
   ({
     playerCountry,
     economyStore,
+    aiWorldStore,
     ministryStore,
+    legislationStore,
+    ideologyStore,
+    militaryStore,
+    selectedBrigadeId,
+    onSelectBrigade,
+    onFocusCoords,
     activeModule,
     onToggleModule,
     onCloseModule,
+    onEnterMapConstruction,
   }) => {
     const activeMeta = activeModule
       ? SIDEBAR_MODULES.find((m) => m.id === activeModule) ?? null
@@ -90,11 +113,14 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(
           })}
         </nav>
 
-        {/* Full State, Parliament & Cabinet Panel for 'governance' */}
+        {/* Full State, Constitution, Laws, Ideology, Parliament & Cabinet Panel for 'governance' */}
         {activeModule === 'governance' && (
           <GovernancePanel
             playerCountry={playerCountry}
+            economyStore={economyStore}
             ministryStore={ministryStore}
+            legislationStore={legislationStore}
+            ideologyStore={ideologyStore}
             onClose={onCloseModule}
           />
         )}
@@ -109,8 +135,36 @@ export const LeftSidebar: React.FC<LeftSidebarProps> = React.memo(
           />
         )}
 
+        {/* Full Economy, Industry, Geographic Resources & Global Trade Center for 'economy' */}
+        {activeModule === 'economy' && (
+          <EconomyPanel
+            playerCountry={playerCountry}
+            economyStore={economyStore}
+            aiWorldStore={aiWorldStore}
+            onClose={onCloseModule}
+            onEnterMapConstruction={onEnterMapConstruction}
+          />
+        )}
+
+        {/* Full Genelkurmay & Military Operations Command Center for 'military' */}
+        {activeModule === 'military' && (
+          <MilitaryPanel
+            playerCountry={playerCountry}
+            economyStore={economyStore}
+            militaryStore={militaryStore}
+            selectedBrigadeId={selectedBrigadeId}
+            onSelectBrigade={onSelectBrigade}
+            onFocusCoords={onFocusCoords}
+            onClose={onCloseModule}
+          />
+        )}
+
         {/* Lightweight Modular Drawer Shell for remaining sidebar slots */}
-        {activeMeta && activeModule !== 'governance' && activeModule !== 'ministries' && (
+        {activeMeta &&
+          activeModule !== 'governance' &&
+          activeModule !== 'ministries' &&
+          activeModule !== 'economy' &&
+          activeModule !== 'military' && (
           <section
             aria-label={activeMeta.title}
             data-testid="module-drawer"

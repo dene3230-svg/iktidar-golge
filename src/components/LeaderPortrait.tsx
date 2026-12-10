@@ -91,7 +91,12 @@ export const LeaderPortrait: React.FC<LeaderPortraitProps> = React.memo(
           }
         }
 
-        if (name && !/Devlet Başkanı|Hükümet Başkanı/i.test(name)) {
+        if (
+          name &&
+          !/Devlet Başkanı|Hükümet Başkanı|Bakanı|Bakanlığı|Konseyi|Komitesi|İdaresi|Grubu|Heyeti|Makamı|Başkanlığı/i.test(
+            name
+          )
+        ) {
           const enTitle = WIKI_NAME_OVERRIDES[name] ?? name;
           const wikiUrl = await resolveWikipediaImage(wikiKey, [
             { lang: 'en', title: enTitle },

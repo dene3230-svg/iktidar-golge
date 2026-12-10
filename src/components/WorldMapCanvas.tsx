@@ -18,7 +18,30 @@ import {
   type Admin1ProvinceShape,
   type Admin1SpatialIndex,
 } from '../game/admin1Loader';
+import type { DiplomacyStore } from '../game/diplomacyStore';
+import {
+  evaluateMapBuildEligibility,
+  getAdmin1ConstructionProfile,
+  getCountrySupplyEndowments,
+  type MapBuildToolId,
+} from '../game/economyData';
+import type { EconomyStore } from '../game/economyStore';
 import { createFallbackCountry } from '../game/gameClock';
+import {
+  computeBrigadeStats,
+  FORCE_BRANCH_BY_ID,
+  type ActiveBattle,
+  type BrigadeEntity,
+  type EnemyNavalFleet,
+  type ForceBranchId,
+} from '../game/militaryData';
+import type { MilitaryStore } from '../game/militaryStore';
+import {
+  findNearestSeaZone,
+  isWaterLonLat,
+  SEA_ZONES,
+} from '../game/seaZones';
+import { resolveCountryByMapShape } from '../game/worldCountryCatalog';
 import {
   clampCamera,
   getProvinceOpacity,
@@ -71,6 +94,31 @@ interface WorldMapCanvasProps {
   selectedProvinceId: string | null;
   mapMode: MapModeId;
   diplomacyFocusIsoNumeric: string;
+  playerCountry?: CountryData | null;
+  economyStore?: EconomyStore;
+  militaryStore?: MilitaryStore;
+  diplomacyStore?: DiplomacyStore;
+  selectedBrigadeId?: string | null;
+  brigadeOrderMode?: 'smart_move' | 'move' | 'attack' | 'air_patrol' | 'air_strike' | null;
+  onSelectBrigade?: (brigadeId: string | null) => void;
+  onDoubleClickBrigade?: (brigadeId: string) => void;
+  onBrigadeMapTarget?: (target: {
+    provinceId?: string;
+    provinceName: string;
+    countryIso3: string;
+    lon: number;
+    lat: number;
+    isWater?: boolean;
+    seaZoneId?: string;
+  }) => void;
+  constructionModeTool?: MapBuildToolId | null;
+  onConstructionProvinceClick?: (province: {
+    id: string;
+    name: string;
+    countryIso3: string;
+    lon: number;
+    lat: number;
+  }) => void;
   onSelectEntity: (entity: SelectedMapEntity | null) => void;
   onZoomChange?: (zoom: number) => void;
   onViewportChange?: (rect: MapViewportRect) => void;
@@ -166,6 +214,517 @@ function drawMiniFactoryIcon(ctx: CanvasRenderingContext2D, x: number, y: number
   ctx.fill();
 }
 
+function drawConstructionCraneBadge(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  pct: number
+): void {
+  const radius = 14;
+  ctx.save();
+
+  // Dark circular glass backdrop
+  ctx.beginPath();
+  ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+  ctx.fillStyle = 'rgba(7, 13, 25, 0.92)';
+  ctx.fill();
+
+  // Background track ring
+  ctx.beginPath();
+  ctx.arc(sx, sy, radius, 0, Math.PI * 2);
+  ctx.strokeStyle = 'rgba(148, 163, 184, 0.28)';
+  ctx.lineWidth = 2.6;
+  ctx.stroke();
+
+  // Live circular progress arc
+  const startAngle = -Math.PI * 0.5;
+  const endAngle = startAngle + (Math.max(4, Math.min(100, pct)) / 100) * Math.PI * 2;
+  ctx.beginPath();
+  ctx.arc(sx, sy, radius, startAngle, endAngle);
+  ctx.strokeStyle = pct >= 75 ? '#34d399' : '#fbbf24';
+  ctx.lineWidth = 2.8;
+  ctx.lineCap = 'round';
+  ctx.stroke();
+
+  // Minimalist construction tower crane icon inside circle
+  ctx.strokeStyle = '#fde68a';
+  ctx.lineWidth = 1.6;
+  ctx.lineCap = 'round';
+  ctx.beginPath();
+  // Base + vertical mast
+  ctx.moveTo(sx - 5.5, sy + 6);
+  ctx.lineTo(sx + 2.5, sy + 6);
+  ctx.moveTo(sx - 2, sy + 6);
+  ctx.lineTo(sx - 2, sy - 6);
+  // Horizontal jib arm + diagonal counter-cable
+  ctx.moveTo(sx - 5.5, sy - 3.5);
+  ctx.lineTo(sx + 6.5, sy - 3.5);
+  ctx.moveTo(sx - 2, sy - 6);
+  ctx.lineTo(sx + 5, sy - 3.5);
+  // Hanging hook cable
+  ctx.moveTo(sx + 4.5, sy - 3.5);
+  ctx.lineTo(sx + 4.5, sy + 1.5);
+  ctx.stroke();
+
+  // Small hook dot
+  ctx.fillStyle = '#38bdf8';
+  ctx.beginPath();
+  ctx.arc(sx + 4.5, sy + 2.3, 1.5, 0, Math.PI * 2);
+  ctx.fill();
+
+  // Compact % pill below crane ring
+  const pctText = `%${Math.round(pct)}`;
+  const pillW = 30;
+  const pillH = 13;
+  drawRoundedRectPath(ctx, sx - pillW * 0.5, sy + radius + 2, pillW, pillH, 4);
+  ctx.fillStyle = 'rgba(7, 13, 25, 0.92)';
+  ctx.fill();
+  ctx.strokeStyle = 'rgba(251, 191, 36, 0.65)';
+  ctx.lineWidth = 0.9;
+  ctx.stroke();
+
+  ctx.font = '700 9px "JetBrains Mono", "Manrope", monospace';
+  ctx.fillStyle = '#fef08a';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillText(pctText, sx, sy + radius + 8.8);
+
+  ctx.restore();
+}
+
+const flagImageCache = new Map<string, HTMLImageElement | 'loading' | 'failed'>();
+
+function getCachedFlagImage(
+  iso2: string,
+  onReady: () => void
+): HTMLImageElement | null {
+  const key = (iso2 || 'tr').toLowerCase();
+  const cached = flagImageCache.get(key);
+  if (cached && cached !== 'loading' && cached !== 'failed') {
+    return cached;
+  }
+  if (cached === 'loading' || cached === 'failed' || typeof Image === 'undefined') {
+    return null;
+  }
+  flagImageCache.set(key, 'loading');
+  const img = new Image();
+  img.crossOrigin = 'anonymous';
+  img.onload = () => {
+    flagImageCache.set(key, img);
+    onReady();
+  };
+  img.onerror = () => {
+    flagImageCache.set(key, 'failed');
+  };
+  img.src = `https://flagcdn.com/w40/${key}.png`;
+  return null;
+}
+
+function drawCountryFlagRect(
+  ctx: CanvasRenderingContext2D,
+  iso2: string,
+  fallbackColor: string,
+  x: number,
+  y: number,
+  w: number,
+  h: number,
+  onFlagLoaded: () => void
+): void {
+  const key = (iso2 || 'tr').toLowerCase();
+  ctx.save();
+  drawRoundedRectPath(ctx, x, y, w, h, 2);
+  ctx.clip();
+
+  const img = getCachedFlagImage(key, onFlagLoaded);
+  if (img && img.naturalWidth > 0) {
+    ctx.drawImage(img, x, y, w, h);
+  } else if (key === 'tr') {
+    // Crisp instant Ay-Yıldız Turkish flag vector before CDN image finishes loading
+    ctx.fillStyle = '#e30a17';
+    ctx.fillRect(x, y, w, h);
+    const cy = y + h * 0.5;
+    const outerR = h * 0.28;
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.37, cy, outerR, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = '#e30a17';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.425, cy, outerR * 0.8, 0, Math.PI * 2);
+    ctx.fill();
+    // 5-point star approximation
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath();
+    ctx.arc(x + w * 0.61, cy, h * 0.11, 0, Math.PI * 2);
+    ctx.fill();
+  } else {
+    ctx.fillStyle = fallbackColor || '#334155';
+    ctx.fillRect(x, y, w, h);
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+    ctx.fillRect(x, y + h * 0.34, w, h * 0.32);
+  }
+
+  ctx.restore();
+  ctx.strokeStyle = 'rgba(255, 255, 255, 0.32)';
+  ctx.lineWidth = 0.75;
+  drawRoundedRectPath(ctx, x, y, w, h, 2);
+  ctx.stroke();
+}
+
+/**
+ * Sharp, military-grade vector silhouettes for the 4 Force Commands (60 FPS Canvas paths).
+ */
+function drawForceBranchSilhouette(
+  ctx: CanvasRenderingContext2D,
+  branch: ForceBranchId,
+  cx: number,
+  cy: number,
+  color: string
+): void {
+  ctx.save();
+  ctx.translate(cx, cy);
+  ctx.fillStyle = color;
+  ctx.strokeStyle = color;
+
+  if (branch === 'land') {
+    // Armored Tank + Soldier silhouette (tracks, sloped chassis, turret & 120mm gun barrel)
+    ctx.beginPath();
+    // Tracks
+    drawRoundedRectPath(ctx, -6.5, 1.4, 12.2, 3.2, 1.5);
+    ctx.fill();
+    // Sloped hull
+    ctx.beginPath();
+    ctx.moveTo(-5.8, 1.4);
+    ctx.lineTo(-4.4, -1.0);
+    ctx.lineTo(4.2, -1.0);
+    ctx.lineTo(5.6, 1.4);
+    ctx.closePath();
+    ctx.fill();
+    // Turret
+    ctx.beginPath();
+    ctx.moveTo(-2.8, -1.0);
+    ctx.lineTo(-1.8, -3.4);
+    ctx.lineTo(2.4, -3.4);
+    ctx.lineTo(3.1, -1.0);
+    ctx.closePath();
+    ctx.fill();
+    // Cannon barrel
+    ctx.lineWidth = 1.45;
+    ctx.lineCap = 'round';
+    ctx.beginPath();
+    ctx.moveTo(2.3, -2.3);
+    ctx.lineTo(7.3, -2.8);
+    ctx.stroke();
+    // Soldier helmet/shoulder beside tank
+    ctx.fillStyle = '#dcfce7';
+    ctx.beginPath();
+    ctx.arc(-5.6, -3.1, 1.25, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillRect(-6.6, -1.7, 2.0, 2.8);
+  } else if (branch === 'air') {
+    // 5th-Gen Stealth Jet Fighter silhouette (top-down swept wings & twin tail fins)
+    ctx.beginPath();
+    ctx.moveTo(7.2, 0); // nose
+    ctx.lineTo(2.4, -1.2);
+    ctx.lineTo(-1.4, -6.2); // left swept wing
+    ctx.lineTo(-3.2, -5.8);
+    ctx.lineTo(-1.8, -1.4);
+    ctx.lineTo(-5.2, -1.2);
+    ctx.lineTo(-6.8, -3.5); // left tail fin
+    ctx.lineTo(-7.2, -3.1);
+    ctx.lineTo(-6.1, 0);
+    ctx.lineTo(-7.2, 3.1); // right tail fin
+    ctx.lineTo(-6.8, 3.5);
+    ctx.lineTo(-5.2, 1.2);
+    ctx.lineTo(-1.8, 1.4);
+    ctx.lineTo(-3.2, 5.8); // right swept wing
+    ctx.lineTo(-1.4, 6.2);
+    ctx.lineTo(2.4, 1.2);
+    ctx.closePath();
+    ctx.fill();
+  } else if (branch === 'navy') {
+    // Modern Frigate / Warship silhouette (sharp bow hull, bridge superstructure, mast, radar)
+    ctx.beginPath();
+    ctx.moveTo(-6.8, 3.2);
+    ctx.lineTo(-6.2, 0.6);
+    ctx.lineTo(7.4, 0.4); // sleek warship bow
+    ctx.lineTo(5.2, 3.2);
+    ctx.closePath();
+    ctx.fill();
+    // Superstructure & stealth bridge
+    ctx.beginPath();
+    ctx.moveTo(-3.8, 0.6);
+    ctx.lineTo(-2.8, -2.2);
+    ctx.lineTo(1.8, -2.2);
+    ctx.lineTo(2.9, 0.5);
+    ctx.closePath();
+    ctx.fill();
+    // Main mast & radar spike
+    ctx.lineWidth = 1.25;
+    ctx.beginPath();
+    ctx.moveTo(-0.4, -2.2);
+    ctx.lineTo(-0.4, -5.2);
+    ctx.moveTo(-2.1, -3.8);
+    ctx.lineTo(1.3, -3.8);
+    ctx.stroke();
+    // Deck gun
+    ctx.beginPath();
+    ctx.moveTo(4.0, 0.4);
+    ctx.lineTo(5.6, -1.1);
+    ctx.stroke();
+  } else {
+    // Air & Missile Defense SAM Launcher Ramp (chassis + angled triple missile tubes + radar arc)
+    ctx.fillRect(-6.5, 2.2, 11.2, 2.3);
+    // Angled missile launcher canisters
+    ctx.save();
+    ctx.translate(-1.2, 1.6);
+    ctx.rotate(-0.68);
+    ctx.fillRect(-1.0, -5.2, 2.0, 6.6);
+    ctx.fillRect(1.6, -5.6, 2.0, 6.6);
+    ctx.restore();
+    // Radar wave arcs top-right
+    ctx.lineWidth = 1.1;
+    ctx.beginPath();
+    ctx.arc(3.8, -2.6, 2.2, -1.2, 0.3);
+    ctx.stroke();
+    ctx.beginPath();
+    ctx.arc(3.8, -2.6, 4.1, -1.2, 0.3);
+    ctx.stroke();
+  }
+
+  ctx.restore();
+}
+
+function drawBrigadeMapToken(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  brigade: BrigadeEntity,
+  isSelected: boolean,
+  onFlagLoaded: () => void,
+  scaleTier: 'micro' | 'compact' | 'detail' = 'compact',
+  stackExtraCount = 0
+): ScreenRect {
+  const stats = computeBrigadeStats(brigade);
+  const branchMeta = FORCE_BRANCH_BY_ID[brigade.branch];
+  const unitSuffix = brigade.branch === 'navy' ? 'G' : brigade.branch === 'air' ? 'F' : 'T';
+  const readout = `${stats.totalBattalions}${unitSuffix}·${stats.powerRating}`;
+
+  const isMicro = scaleTier === 'micro';
+  const isDetail = scaleTier === 'detail';
+  const flagW = isMicro ? 12 : isDetail ? 15 : 14;
+  const flagH = isMicro ? 8 : isDetail ? 10 : 9;
+  const iconSpace = isMicro ? 14 : isDetail ? 17 : 15;
+  const iconScale = isMicro ? 0.72 : isDetail ? 0.88 : 0.8;
+  const h = isMicro ? 16 : isDetail ? 20 : 18;
+  const textW = readout.length * (isMicro ? 4.8 : isDetail ? 5.5 : 5.1);
+  const w = Math.max(isMicro ? 62 : isDetail ? 78 : 70, Math.round(flagW + iconSpace + textW + 12));
+  const x = Math.round(sx - w * 0.5);
+  const y = Math.round(sy - h * 0.5);
+
+  const branchColors: Record<ForceBranchId, { fill: string; border: string; icon: string }> = {
+    land: { fill: 'rgba(8, 22, 18, 0.94)', border: '#34d399', icon: '#86efac' },
+    air: { fill: 'rgba(8, 21, 36, 0.94)', border: '#38bdf8', icon: '#7dd3fc' },
+    navy: { fill: 'rgba(10, 18, 44, 0.95)', border: '#60a5fa', icon: '#93c5fd' },
+    air_defense: { fill: 'rgba(30, 20, 8, 0.94)', border: '#f59e0b', icon: '#fcd34d' },
+  };
+  const palette = branchColors[brigade.branch];
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(2, 6, 23, 0.72)';
+  ctx.shadowBlur = isSelected ? 9 : 4;
+  ctx.shadowOffsetY = 1.5;
+
+  drawRoundedRectPath(ctx, x, y, w, h, 4);
+  ctx.fillStyle = isSelected
+    ? 'rgba(16, 32, 60, 0.97)'
+    : brigade.battleId
+      ? 'rgba(58, 14, 22, 0.96)'
+      : palette.fill;
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.shadowOffsetY = 0;
+
+  // Border (Gold when selected, Crimson in combat, Sky when fortified, Branch accent default)
+  drawRoundedRectPath(ctx, x, y, w, h, 4);
+  ctx.strokeStyle = isSelected
+    ? '#facc15'
+    : brigade.battleId
+      ? '#fb7185'
+      : brigade.fortified
+        ? '#38bdf8'
+        : palette.border;
+  ctx.lineWidth = isSelected ? 1.8 : 1.1;
+  ctx.stroke();
+
+  // 1. REAL COUNTRY FLAG (Left)
+  const flagX = x + 3.5;
+  const flagY = y + Math.round((h - flagH) * 0.5) - 0.5;
+  drawCountryFlagRect(
+    ctx,
+    brigade.ownerIso2,
+    brigade.ownerColor || branchMeta.accentHex,
+    flagX,
+    flagY,
+    flagW,
+    flagH,
+    onFlagLoaded
+  );
+
+  // 2. SHARP FORCE BRANCH SILHOUETTE (Middle, zoom-scaled)
+  const iconCx = flagX + flagW + iconSpace * 0.5;
+  const iconCy = y + h * 0.46;
+  ctx.save();
+  ctx.translate(iconCx, iconCy);
+  ctx.scale(iconScale, iconScale);
+  drawForceBranchSilhouette(ctx, brigade.branch, 0, 0, palette.icon);
+  ctx.restore();
+
+  // 3. COMPACT UNIT COUNT & TOTAL POWER ("5T·357") (Right)
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'right';
+  ctx.font = isMicro
+    ? '800 8px "JetBrains Mono", "Manrope", monospace'
+    : isDetail
+      ? '800 9px "JetBrains Mono", "Manrope", monospace'
+      : '800 8.5px "JetBrains Mono", "Manrope", monospace';
+  ctx.fillStyle = isSelected ? '#fef08a' : '#f8fafc';
+  ctx.fillText(readout, x + w - 4, y + h * 0.46);
+
+  // Bottom HP micro-bar
+  const hpW = Math.max(4, Math.round(((w - 6) * Math.max(10, brigade.hpPct)) / 100));
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.92)';
+  ctx.fillRect(x + 3, y + h - 2.5, w - 6, 1.8);
+  ctx.fillStyle =
+    brigade.hpPct >= 70 ? '#34d399' : brigade.hpPct >= 40 ? '#fbbf24' : '#f43f5e';
+  ctx.fillRect(x + 3, y + h - 2.5, hpW, 1.8);
+
+  // Stack count badge (+N) when multiple brigades share a province at low zoom
+  if (stackExtraCount > 0) {
+    const tagText = `+${stackExtraCount}`;
+    const tagW = 16;
+    const tagH = 11;
+    const tx = x + w - 10;
+    const ty = y - 6;
+    drawRoundedRectPath(ctx, tx, ty, tagW, tagH, 3);
+    ctx.fillStyle = '#0f172a';
+    ctx.fill();
+    ctx.strokeStyle = '#facc15';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+    ctx.font = '800 7.5px "JetBrains Mono", monospace';
+    ctx.fillStyle = '#fef08a';
+    ctx.textAlign = 'center';
+    ctx.textBaseline = 'middle';
+    ctx.fillText(tagText, tx + tagW * 0.5, ty + tagH * 0.5 + 0.3);
+  } else if (brigade.fortified || brigade.airMission) {
+    ctx.beginPath();
+    ctx.arc(x + w - 1, y + 1, 2.8, 0, Math.PI * 2);
+    ctx.fillStyle = brigade.airMission ? '#fbbf24' : '#38bdf8';
+    ctx.fill();
+    ctx.strokeStyle = '#091426';
+    ctx.lineWidth = 0.9;
+    ctx.stroke();
+  }
+
+  ctx.restore();
+  // Exact inner core hitbox — shadows and outer margins NEVER block clicking underlying provinces!
+  return { x0: x, y0: y, x1: x + w, y1: y + h };
+}
+
+function drawEnemyFleetMapToken(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  fleet: EnemyNavalFleet,
+  onFlagLoaded: () => void
+): ScreenRect {
+  const readout = `${fleet.shipCount}G·${fleet.powerRating}`;
+  const flagW = 14;
+  const flagH = 9;
+  const h = 18;
+  const w = Math.max(72, Math.round(flagW + 16 + readout.length * 5.2 + 12));
+  const x = Math.round(sx - w * 0.5);
+  const y = Math.round(sy - h * 0.5);
+
+  ctx.save();
+  ctx.shadowColor = 'rgba(2, 6, 23, 0.72)';
+  ctx.shadowBlur = 5;
+  drawRoundedRectPath(ctx, x, y, w, h, 4);
+  ctx.fillStyle = 'rgba(54, 12, 22, 0.95)';
+  ctx.fill();
+  ctx.shadowBlur = 0;
+  ctx.strokeStyle = '#fb7185';
+  ctx.lineWidth = 1.2;
+  ctx.stroke();
+
+  drawCountryFlagRect(
+    ctx,
+    fleet.ownerIso2,
+    fleet.ownerColor,
+    x + 3.5,
+    y + Math.round((h - flagH) * 0.5),
+    flagW,
+    flagH,
+    onFlagLoaded
+  );
+  ctx.save();
+  ctx.translate(x + 3.5 + flagW + 8, y + h * 0.46);
+  ctx.scale(0.8, 0.8);
+  drawForceBranchSilhouette(ctx, 'navy', 0, 0, '#fda4af');
+  ctx.restore();
+
+  ctx.textBaseline = 'middle';
+  ctx.textAlign = 'right';
+  ctx.font = '800 8.5px "JetBrains Mono", "Manrope", monospace';
+  ctx.fillStyle = '#ffe4e6';
+  ctx.fillText(readout, x + w - 4, y + h * 0.46);
+
+  const hpW = Math.max(4, Math.round(((w - 6) * Math.max(5, fleet.hpPct)) / 100));
+  ctx.fillStyle = 'rgba(15, 23, 42, 0.9)';
+  ctx.fillRect(x + 3, y + h - 2.5, w - 6, 1.8);
+  ctx.fillStyle = '#fb7185';
+  ctx.fillRect(x + 3, y + h - 2.5, hpW, 1.8);
+  ctx.restore();
+
+  return { x0: x, y0: y, x1: x + w, y1: y + h };
+}
+
+function drawActiveBattleMarker(
+  ctx: CanvasRenderingContext2D,
+  sx: number,
+  sy: number,
+  battle: ActiveBattle
+): void {
+  const barW = 86;
+  const barH = 18;
+  const x = Math.round(sx - barW * 0.5);
+  const y = Math.round(sy - 30);
+
+  ctx.save();
+  drawRoundedRectPath(ctx, x, y, barW, barH, 4.5);
+  ctx.fillStyle = 'rgba(20, 8, 14, 0.94)';
+  ctx.fill();
+  ctx.strokeStyle = '#fb7185';
+  ctx.lineWidth = 1.3;
+  ctx.stroke();
+
+  // Split live progress bar (Emerald attacker vs Crimson defender)
+  const innerW = barW - 8;
+  const atkW = Math.round((innerW * Math.max(5, Math.min(95, battle.progressPct))) / 100);
+  ctx.fillStyle = '#10b981';
+  ctx.fillRect(x + 4, y + barH - 5, atkW, 3);
+  ctx.fillStyle = '#f43f5e';
+  ctx.fillRect(x + 4 + atkW, y + barH - 5, innerW - atkW, 3);
+
+  ctx.font = '800 8.5px "JetBrains Mono", "Manrope", monospace';
+  ctx.textAlign = 'center';
+  ctx.textBaseline = 'middle';
+  ctx.fillStyle = '#fecdd3';
+  ctx.fillText(`MUHAREBE %${Math.round(battle.progressPct)}`, sx, y + 7);
+  ctx.restore();
+}
+
 const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
   (
     {
@@ -179,6 +738,17 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       selectedProvinceId,
       mapMode,
       diplomacyFocusIsoNumeric,
+      playerCountry = null,
+      economyStore,
+      militaryStore,
+      diplomacyStore,
+      selectedBrigadeId = null,
+      brigadeOrderMode = null,
+      onSelectBrigade,
+      onDoubleClickBrigade,
+      onBrigadeMapTarget,
+      constructionModeTool = null,
+      onConstructionProvinceClick,
       onSelectEntity,
       onZoomChange,
       onViewportChange,
@@ -188,6 +758,8 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     const containerRef = useRef<HTMLDivElement | null>(null);
     const canvasRef = useRef<HTMLCanvasElement | null>(null);
     const hoverTooltipRef = useRef<HTMLDivElement | null>(null);
+    const brigadeHitBoxesRef = useRef<Array<{ id: string; rect: ScreenRect }>>([]);
+    const lastBrigadeClickRef = useRef<{ id: string; time: number } | null>(null);
     const hoverDotRef = useRef<HTMLSpanElement | null>(null);
     const hoverNameRef = useRef<HTMLSpanElement | null>(null);
     const hoverStatusRef = useRef<HTMLSpanElement | null>(null);
@@ -197,6 +769,7 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
     const admin1IndexRef = useRef<Admin1SpatialIndex | null>(getCachedAdmin1SpatialIndex());
     const frustumScratchRef = useRef<Admin1ProvinceShape[]>([]);
     const oceanGradCacheRef = useRef<{ w: number; h: number; grad: CanvasGradient } | null>(null);
+    const occPatternCacheRef = useRef<{ color: string; pattern: CanvasPattern | null } | null>(null);
     const iso3ToIsoNumCacheRef = useRef<Map<string, string>>(new Map());
 
     // Precompute Natural Earth 50m country shapes and cached Path2D once
@@ -284,6 +857,17 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       selectedProvinceId,
       mapMode,
       diplomacyFocusIsoNumeric,
+      playerCountry,
+      economyStore,
+      militaryStore,
+      diplomacyStore,
+      selectedBrigadeId,
+      brigadeOrderMode,
+      onSelectBrigade,
+      onDoubleClickBrigade,
+      onBrigadeMapTarget,
+      constructionModeTool,
+      onConstructionProvinceClick,
       worldShapes,
       shapePaths,
       shapeByIsoNumeric,
@@ -305,6 +889,17 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       selectedProvinceId,
       mapMode,
       diplomacyFocusIsoNumeric,
+      playerCountry,
+      economyStore,
+      militaryStore,
+      diplomacyStore,
+      selectedBrigadeId,
+      brigadeOrderMode,
+      onSelectBrigade,
+      onDoubleClickBrigade,
+      onBrigadeMapTarget,
+      constructionModeTool,
+      onConstructionProvinceClick,
       worldShapes,
       shapePaths,
       shapeByIsoNumeric,
@@ -326,12 +921,42 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       }
     }, []);
 
-    // Hide diplomacy hover tooltip immediately whenever leaving diplomacy mode
+    // Hide hover tooltip immediately whenever leaving diplomacy and construction modes
     useEffect(() => {
-      if (mapMode !== 'diplomacy') {
+      if (mapMode !== 'diplomacy' && !constructionModeTool) {
         hideHoverTooltip();
       }
-    }, [mapMode, hideHoverTooltip]);
+    }, [mapMode, constructionModeTool, hideHoverTooltip]);
+
+    // Subscribe to EconomyStore ONLY while Map Construction Mode is active (live crane % rings with 0 React re-renders!)
+    useEffect(() => {
+      if (!constructionModeTool || !economyStore) return;
+      scheduleRenderRef.current();
+      const unsub = economyStore.subscribe(() => {
+        scheduleRenderRef.current();
+      });
+      return unsub;
+    }, [constructionModeTool, economyStore]);
+
+    // Subscribe imperatively to MilitaryStore for 60 FPS AoH3 brigade tokens, march arrows & battle bars
+    useEffect(() => {
+      if (!militaryStore) return;
+      scheduleRenderRef.current();
+      const unsub = militaryStore.subscribe(() => {
+        scheduleRenderRef.current();
+      });
+      return unsub;
+    }, [militaryStore]);
+
+    // Subscribe imperatively to DiplomacyStore for annexed territories, treaties, and live diplomacy colors
+    useEffect(() => {
+      if (!diplomacyStore) return;
+      scheduleRenderRef.current();
+      const unsub = diplomacyStore.subscribe(() => {
+        scheduleRenderRef.current();
+      });
+      return unsub;
+    }, [diplomacyStore]);
 
     // Load global Natural Earth 10m Admin-1 provinces (~4,438 states & provinces worldwide)
     useEffect(() => {
@@ -487,6 +1112,13 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           selectedProvinceId: selProvId,
           mapMode: activeMode,
           diplomacyFocusIsoNumeric: dipFocusIso,
+          playerCountry: pCountry,
+          economyStore: econStore,
+          militaryStore: milStore,
+          diplomacyStore: dipStore,
+          selectedBrigadeId: selBrigadeId,
+          brigadeOrderMode: activeOrderMode,
+          constructionModeTool: buildTool,
           worldShapes: shapes,
           shapePaths: sPaths,
           countryById: cById,
@@ -495,6 +1127,17 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           onZoomChange: notifyZoom,
           onViewportChange: notifyViewport,
         } = propsRef.current;
+
+        const milSnapLive = milStore ? milStore.getSnapshot() : null;
+        const dipSnapLive = dipStore ? dipStore.getSnapshot() : null;
+        const warringEnemyIso3 = new Set<string>(
+          milSnapLive ? milSnapLive.wars.map((w) => w.enemyCountryId) : []
+        );
+
+        const isBuildMode = Boolean(buildTool && pCountry && econStore);
+        const buildMgmt = isBuildMode && econStore ? econStore.getManagementSnapshot() : null;
+        const buildEndowments =
+          isBuildMode && pCountry ? getCountrySupplyEndowments(pCountry) : undefined;
 
         const modeCtx: MapModeColorContext = {
           mode: activeMode,
@@ -602,7 +1245,8 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         ctx.scale(scale, scale);
         ctx.lineJoin = 'bevel';
 
-        const baseCacheKey = `${activeMode}|${dipFocusIso}|${pId ?? 'none'}|${pFactoryTotal}|${cByIso.size}`;
+        const dipRevKey = dipSnapLive ? `${dipSnapLive.version}|${warringEnemyIso3.size}` : '0';
+        const baseCacheKey = `${activeMode}|${dipFocusIso}|${pId ?? 'none'}|${pFactoryTotal}|${cByIso.size}|${dipRevKey}`;
         if (!baseLayerRef.current || baseLayerRef.current.key !== baseCacheKey) {
           const off = baseLayerRef.current?.canvas ?? document.createElement('canvas');
           if (off.width !== WORLD_WIDTH || off.height !== WORLD_HEIGHT) {
@@ -620,17 +1264,23 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
               const path = sPaths.get(shape.isoNumeric);
               if (path) octx.stroke(path);
             }
-            // Country fills according to active map mode
+            // Country fills according to active map mode (with live DiplomacyStore overrides in diplomacy mode)
             for (const shape of shapes) {
               const path = sPaths.get(shape.isoNumeric);
               if (!path) continue;
               const playable = cByIso.get(shape.isoNumeric);
-              octx.fillStyle = resolveMapModeFill(
-                shape.isoNumeric,
-                shape.baseColor,
-                playable,
-                modeCtx
-              );
+              if (activeMode === 'diplomacy' && dipStore && pIsoNum && dipFocusIso === pIsoNum) {
+                const isAtWar = Boolean(playable && warringEnemyIso3.has(playable.id));
+                const liveRel = dipStore.getLiveRelationByIsoNumeric(shape.isoNumeric, isAtWar);
+                octx.fillStyle = liveRel.color;
+              } else {
+                octx.fillStyle = resolveMapModeFill(
+                  shape.isoNumeric,
+                  shape.baseColor,
+                  playable,
+                  modeCtx
+                );
+              }
               octx.fill(path);
             }
             // Crisp national borders
@@ -655,14 +1305,33 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
 
         // 3A. GLOBAL ADMIN-1 PROVINCES & STATES (Spatial-Grid Viewport Culled)
         const visibleAdmin1: Admin1ProvinceShape[] = [];
+        const visiblePlayerBuildProvs: Array<{
+          prov: Admin1ProvinceShape;
+          eligible: boolean;
+          usedSlots: number;
+          maxSlots: number;
+          normKey: string;
+        }> = [];
         let selectedAdmin1: Admin1ProvinceShape | null = null;
         const iso3Cache = iso3ToIsoNumCacheRef.current;
+        const effectiveProvOpacity = isBuildMode ? Math.max(provOpacity, 0.92) : provOpacity;
+        const annexedMap = dipSnapLive?.annexedProvinces ?? {};
+        const occupiedProvIds = new Set<string>(
+          milSnapLive ? milSnapLive.occupiedProvinces.map((p) => p.provinceId) : []
+        );
+        const hasAnnexedOrOccupied =
+          Object.keys(annexedMap).length > 0 || occupiedProvIds.size > 0;
 
-        if (admin1List.length > 0 && (provOpacity > 0.04 || selProvId !== null)) {
-          const provStrokeW = Math.min(0.85, Math.max(0.42, 0.34 * Math.sqrt(cam.zoom))) / scale;
-          const provBorderStyle = `rgba(11, 17, 30, ${(0.44 * provOpacity).toFixed(3)})`;
-          const minScreenPx = cam.zoom < 3.0 ? 8.0 : 3.2;
-          const drawProvinceFill = provOpacity > 0.22;
+        if (
+          admin1List.length > 0 &&
+          (effectiveProvOpacity > 0.04 || selProvId !== null || hasAnnexedOrOccupied)
+        ) {
+          const clampedZoomForStroke = Math.min(cam.zoom, 16);
+          const provStrokeW =
+            Math.min(1.0, Math.max(0.4, 0.34 * Math.sqrt(clampedZoomForStroke))) / scale;
+          const provBorderStyle = `rgba(11, 17, 30, ${(0.46 * Math.max(0.25, effectiveProvOpacity)).toFixed(3)})`;
+          const minScreenPx = isBuildMode ? 4.0 : cam.zoom < 3.0 ? 8.0 : 2.6;
+          const drawProvinceFill = effectiveProvOpacity > 0.22;
 
           const frustumCandidates = admin1Index
             ? queryAdmin1InViewport(
@@ -675,19 +1344,58 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
               )
             : admin1List;
 
+          // Build lightweight diagonal hatch pattern for wartime occupied provinces
+          const playerHex = pCountry?.color ?? '#e11d48';
+          if (occupiedProvIds.size > 0 && occPatternCacheRef.current?.color !== playerHex) {
+            const patCanvas = document.createElement('canvas');
+            patCanvas.width = 10;
+            patCanvas.height = 10;
+            const pctx = patCanvas.getContext('2d');
+            if (pctx) {
+              pctx.fillStyle = 'rgba(15, 23, 42, 0.25)';
+              pctx.fillRect(0, 0, 10, 10);
+              pctx.strokeStyle = playerHex;
+              pctx.lineWidth = 3.2;
+              pctx.beginPath();
+              pctx.moveTo(-2, 10);
+              pctx.lineTo(10, -2);
+              pctx.moveTo(4, 14);
+              pctx.lineTo(14, 4);
+              pctx.stroke();
+            }
+            occPatternCacheRef.current = {
+              color: playerHex,
+              pattern: ctx.createPattern(patCanvas, 'repeat'),
+            };
+          }
+
           ctx.strokeStyle = provBorderStyle;
           ctx.lineWidth = provStrokeW;
-          if (drawProvinceFill && provOpacity < 0.99) {
-            ctx.globalAlpha = provOpacity;
+          if (drawProvinceFill && effectiveProvOpacity < 0.99) {
+            ctx.globalAlpha = effectiveProvOpacity;
           }
 
           for (let i = 0; i < frustumCandidates.length; i++) {
             const prov = frustumCandidates[i];
             const isSelectedProv = selProvId !== null && prov.id === selProvId;
+            const annexedRec = annexedMap[prov.id];
+            const effectiveOwnerIso3 = annexedRec ? annexedRec.newOwnerIso3 : prov.countryIso3;
+            const isPlayerProv = Boolean(pId && effectiveOwnerIso3 === pId);
+            const isOccupiedProv = occupiedProvIds.has(prov.id);
 
             const screenW = (prov.bbox.maxX - prov.bbox.minX) * scale;
             const screenH = (prov.bbox.maxY - prov.bbox.minY) * scale;
-            if (!isSelectedProv && screenW < minScreenPx && screenH < minScreenPx) {
+            if (
+              !isSelectedProv &&
+              !isPlayerProv &&
+              !annexedRec &&
+              !isOccupiedProv &&
+              screenW < minScreenPx &&
+              screenH < minScreenPx
+            ) {
+              continue;
+            }
+            if (isPlayerProv && isBuildMode && screenW < 2.5 && screenH < 2.5) {
               continue;
             }
 
@@ -701,23 +1409,89 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
             const path = prov.path2d;
             if (!path) continue;
 
-            if (drawProvinceFill) {
-              const ownerCountry = cById.get(prov.countryIso3);
-              let rawBaseHex = ownerCountry?.color ?? resolveAdmin1BaseColor(prov.countryIso3);
+            if (isBuildMode && isPlayerProv && pCountry && buildTool && buildMgmt) {
+              const profile = getAdmin1ConstructionProfile(pCountry.id, prov.name, buildEndowments);
+              const queuedHere = buildMgmt.constructionQueue.filter(
+                (j) => j.admin1Key === profile.normKey
+              ).length;
+              const usedSlots =
+                profile.baseUsedSlots +
+                (buildMgmt.admin1ExtraSlots[profile.normKey] ?? 0) +
+                queuedHere;
+              const elig = evaluateMapBuildEligibility(
+                pCountry,
+                prov.name,
+                buildTool,
+                usedSlots,
+                buildEndowments
+              );
+              visiblePlayerBuildProvs.push({
+                prov,
+                eligible: elig.eligible,
+                usedSlots,
+                maxSlots: profile.maxSlots,
+                normKey: profile.normKey,
+              });
+
+              ctx.fillStyle = elig.eligible
+                ? 'rgba(16, 185, 129, 0.42)'
+                : 'rgba(15, 23, 42, 0.62)';
+              ctx.fill(path);
+              ctx.strokeStyle = elig.eligible
+                ? 'rgba(52, 211, 153, 0.92)'
+                : 'rgba(100, 116, 139, 0.42)';
+              ctx.lineWidth = (elig.eligible ? 1.2 : 0.65) / scale;
+              ctx.stroke(path);
+              continue;
+            }
+
+            if (annexedRec && pCountry) {
+              const prevAlpha = ctx.globalAlpha;
+              ctx.globalAlpha = 0.96;
+              ctx.fillStyle = applyProvinceShade(pCountry.color, prov.shadeOffset);
+              ctx.fill(path);
+              ctx.strokeStyle = 'rgba(56, 189, 248, 0.65)';
+              ctx.lineWidth = Math.max(0.75, provStrokeW * scale) / scale;
+              ctx.stroke(path);
+              ctx.globalAlpha = prevAlpha;
+              continue;
+            }
+
+            if (drawProvinceFill && provOpacity > 0.22) {
+              const ownerCountry = cById.get(effectiveOwnerIso3);
+              let rawBaseHex = ownerCountry?.color ?? resolveAdmin1BaseColor(effectiveOwnerIso3);
               if (activeMode !== 'political') {
-                let isoNum = ownerCountry?.isoNumeric ?? iso3Cache.get(prov.countryIso3);
+                let isoNum = ownerCountry?.isoNumeric ?? iso3Cache.get(effectiveOwnerIso3);
                 if (!isoNum) {
                   const hit = pickWorldCountryShape(prov.centerX, prov.centerY, shapes);
-                  isoNum = hit?.isoNumeric ?? prov.countryIso3;
-                  iso3Cache.set(prov.countryIso3, isoNum);
+                  isoNum = hit?.isoNumeric ?? effectiveOwnerIso3;
+                  iso3Cache.set(effectiveOwnerIso3, isoNum);
                 }
-                rawBaseHex = resolveMapModeFill(isoNum, rawBaseHex, ownerCountry, modeCtx);
+                if (activeMode === 'diplomacy' && dipStore && pIsoNum && dipFocusIso === pIsoNum) {
+                  rawBaseHex = dipStore.getLiveRelationByIsoNumeric(
+                    isoNum,
+                    warringEnemyIso3.has(effectiveOwnerIso3)
+                  ).color;
+                } else {
+                  rawBaseHex = resolveMapModeFill(isoNum, rawBaseHex, ownerCountry, modeCtx);
+                }
               }
               ctx.fillStyle = applyProvinceShade(rawBaseHex, prov.shadeOffset);
               ctx.fill(path);
             }
 
-            if (provOpacity > 0.04) {
+            if (isOccupiedProv) {
+              const prevAlpha = ctx.globalAlpha;
+              ctx.globalAlpha = 0.85;
+              ctx.fillStyle = occPatternCacheRef.current?.pattern ?? 'rgba(244, 63, 94, 0.45)';
+              ctx.fill(path);
+              ctx.strokeStyle = '#fb7185';
+              ctx.lineWidth = 1.4 / scale;
+              ctx.stroke(path);
+              ctx.globalAlpha = prevAlpha;
+            } else if (provOpacity > 0.04) {
+              ctx.strokeStyle = provBorderStyle;
+              ctx.lineWidth = provStrokeW;
               ctx.stroke(path);
             }
           }
@@ -725,9 +1499,52 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           ctx.globalAlpha = 1;
         }
 
+        // 3A-2. DOUBLE-CLICK / ORDER MODE TARGET OVERLAY (Green = Safe Friendly/Vassal/Access, Red = Active Warring Enemy)
+        if (!isBuildMode && activeOrderMode && milSnapLive && selBrigadeId) {
+          const activeBrg = milSnapLive.brigades.find((b) => b.id === selBrigadeId) ?? null;
+          if (activeBrg) {
+            const highlightFriendly =
+              activeBrg.branch !== 'navy' &&
+              (activeOrderMode === 'smart_move' ||
+                activeOrderMode === 'move' ||
+                activeOrderMode === 'air_patrol');
+            const highlightEnemy =
+              activeOrderMode === 'smart_move' ||
+              activeOrderMode === 'attack' ||
+              activeOrderMode === 'air_strike';
+
+            for (const shape of visibleShapes) {
+              const path = sPaths.get(shape.isoNumeric);
+              if (!path) continue;
+              const playable = cByIso.get(shape.isoNumeric);
+              if (!playable) continue;
+
+              const isWarring = warringEnemyIso3.has(playable.id);
+              const isFriendlyTraverse =
+                playable.id === pId || (dipStore ? dipStore.canTraverseCountry(playable.id) : false);
+
+              if (highlightEnemy && isWarring) {
+                ctx.fillStyle = 'rgba(244, 63, 94, 0.28)';
+                ctx.fill(path);
+                ctx.strokeStyle = '#fb7185';
+                ctx.lineWidth = 1.9 / scale;
+                ctx.stroke(path);
+              } else if (highlightFriendly && isFriendlyTraverse) {
+                ctx.fillStyle = 'rgba(16, 185, 129, 0.20)';
+                ctx.fill(path);
+                ctx.strokeStyle = '#34d399';
+                ctx.lineWidth = 1.6 / scale;
+                ctx.stroke(path);
+              }
+            }
+          }
+        }
+
         // 3B. CRISP NATIONAL BORDERS OVER ADMIN-1 INTERNAL LINES
         if (provOpacity > 0.04) {
-          const countryBorderW = Math.min(2.1, Math.max(0.95, 0.92 * Math.sqrt(cam.zoom))) / scale;
+          const clampedZoomForCountry = Math.min(cam.zoom, 16);
+          const countryBorderW =
+            Math.min(2.1, Math.max(0.95, 0.92 * Math.sqrt(clampedZoomForCountry))) / scale;
           let playerShapePath: Path2D | null = null;
           for (const shape of visibleShapes) {
             const path = sPaths.get(shape.isoNumeric);
@@ -759,7 +1576,8 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
                 : 'rgba(56, 189, 248, 0.14)';
             ctx.fill(selectedCountryPath);
             ctx.strokeStyle = activeMode === 'diplomacy' ? '#93c5fd' : '#38bdf8';
-            ctx.lineWidth = Math.min(2.4, Math.max(1.3, 1.15 * Math.sqrt(cam.zoom))) / scale;
+            ctx.lineWidth =
+              Math.min(2.4, Math.max(1.3, 1.15 * Math.sqrt(Math.min(cam.zoom, 16)))) / scale;
             ctx.stroke(selectedCountryPath);
           }
         }
@@ -905,7 +1723,7 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
           const placedLabels: ScreenRect[] = [];
-          const baseFontSize = Math.max(9.5, Math.min(12.5, 7.2 + cam.zoom * 0.65));
+          const baseFontSize = Math.max(9.5, Math.min(13.5, 7.2 + Math.min(cam.zoom, 10) * 0.65));
 
           if (visibleAdmin1.length > 1) {
             visibleAdmin1.sort((a, b) => b.area - a.area);
@@ -964,7 +1782,7 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         }
 
         // 6. CAPITAL MARKERS (Subtle Matte Gold pin at mid/close zoom)
-        if (cam.zoom >= 1.9) {
+        if (!isBuildMode && cam.zoom >= 1.9) {
           const visibleCities = getVisibleCitiesForZoom(cityList, cam, vp);
           for (const marker of visibleCities) {
             if (!marker.city.isCapital) continue;
@@ -976,6 +1794,455 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
             ctx.lineWidth = 1.2;
             ctx.strokeStyle = '#0b111e';
             ctx.stroke();
+          }
+        }
+
+        // 7. INTERACTIVE MAP CONSTRUCTION SLOT BADGES & LIVE CRANE PROGRESS RINGS (ONLY WHEN BUILD MODE IS ACTIVE!)
+        if (isBuildMode && buildMgmt) {
+          // 7A. Collision-free Province Slot Chips (e.g. "İstanbul [8/12]")
+          const placedSlotBadges: ScreenRect[] = [];
+          const sortedBuildProvs = [...visiblePlayerBuildProvs].sort((a, b) => {
+            if (a.eligible !== b.eligible) return a.eligible ? -1 : 1;
+            if (a.maxSlots !== b.maxSlots) return b.maxSlots - a.maxSlots;
+            return b.prov.area - a.prov.area;
+          });
+
+          const activeJobByKey = new Map<string, number>();
+          for (const job of buildMgmt.constructionQueue) {
+            if (job.admin1Key) {
+              const pct = Math.min(100, Math.round((job.progressDays / job.totalDays) * 100));
+              activeJobByKey.set(job.admin1Key, pct);
+            }
+            // Reserve crane + % progress badge box so neighboring province chips never collide with cranes
+            let cwx: number | null = null;
+            let cwy: number | null = null;
+            if (typeof job.lon === 'number' && typeof job.lat === 'number') {
+              const pt = lonLatToWorld(job.lon, job.lat);
+              cwx = pt[0];
+              cwy = pt[1];
+            } else if (job.admin1Key) {
+              const match = visiblePlayerBuildProvs.find((p) => p.normKey === job.admin1Key);
+              if (match) {
+                cwx = match.prov.centerX;
+                cwy = match.prov.centerY;
+              }
+            }
+            if (cwx !== null && cwy !== null) {
+              const csx = toScreenX(cwx);
+              const csy = toScreenY(cwy);
+              placedSlotBadges.push({
+                x0: csx - 24,
+                y0: csy - 20,
+                x1: csx + 24,
+                y1: csy + 30,
+              });
+            }
+          }
+
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+
+          for (const item of sortedBuildProvs) {
+            // Skip chip where an active crane badge will sit directly on top
+            if (activeJobByKey.has(item.normKey)) continue;
+            const sx = toScreenX(item.prov.centerX);
+            const sy = toScreenY(item.prov.centerY);
+            if (sx < 40 || sx > vp.width - 40 || sy < 86 || sy > vp.height - 40) continue;
+
+            const labelText = `${item.prov.name} [${item.usedSlots}/${item.maxSlots}]`;
+            const chipW = Math.max(58, labelText.length * 5.7 + 12);
+            const chipH = 17;
+            const rectBox: ScreenRect = {
+              x0: sx - chipW * 0.5 - 3,
+              y0: sy - chipH * 0.5 - 3,
+              x1: sx + chipW * 0.5 + 3,
+              y1: sy + chipH * 0.5 + 3,
+            };
+
+            let collides = false;
+            for (let j = 0; j < placedSlotBadges.length; j++) {
+              if (rectsOverlap(rectBox, placedSlotBadges[j])) {
+                collides = true;
+                break;
+              }
+            }
+            if (collides) continue;
+            placedSlotBadges.push(rectBox);
+
+            drawRoundedRectPath(ctx, sx - chipW * 0.5, sy - chipH * 0.5, chipW, chipH, 4.5);
+            ctx.fillStyle = item.eligible
+              ? 'rgba(6, 28, 24, 0.90)'
+              : 'rgba(15, 23, 42, 0.80)';
+            ctx.fill();
+            ctx.strokeStyle = item.eligible
+              ? 'rgba(52, 211, 153, 0.82)'
+              : 'rgba(148, 163, 184, 0.32)';
+            ctx.lineWidth = 1;
+            ctx.stroke();
+
+            ctx.font = '700 9.5px "Manrope", -apple-system, sans-serif';
+            ctx.fillStyle = item.eligible ? '#d1fae5' : '#94a3b8';
+            ctx.fillText(labelText, sx, sy + 0.5);
+          }
+
+          // 7B. Construction Crane Icons + Live Circular Progress Rings (%42)
+          for (const job of buildMgmt.constructionQueue) {
+            let wx: number | null = null;
+            let wy: number | null = null;
+            if (typeof job.lon === 'number' && typeof job.lat === 'number') {
+              const pt = lonLatToWorld(job.lon, job.lat);
+              wx = pt[0];
+              wy = pt[1];
+            } else if (job.admin1Key) {
+              const match = visiblePlayerBuildProvs.find((p) => p.normKey === job.admin1Key);
+              if (match) {
+                wx = match.prov.centerX;
+                wy = match.prov.centerY;
+              }
+            }
+            if (wx === null || wy === null) continue;
+            const sx = toScreenX(wx);
+            const sy = toScreenY(wy);
+            if (sx < 18 || sx > vp.width - 18 || sy < 64 || sy > vp.height - 24) continue;
+            const pct = Math.min(100, Math.round((job.progressDays / job.totalDays) * 100));
+            drawConstructionCraneBadge(ctx, sx, sy, pct);
+          }
+        }
+
+        // 8. AGE OF HISTORY 3-STYLE INTERACTIVE BRIGADE TOKENS, MARITIME ZONES, AIR MISSIONS & BATTLE BARS (60 FPS)
+        brigadeHitBoxesRef.current = [];
+        if (!isBuildMode && milStore) {
+          const milSnap = milStore.getSnapshot();
+          const placedTokenRects: ScreenRect[] = [];
+          const selectedBrg = selBrigadeId
+            ? milSnap.brigades.find((b) => b.id === selBrigadeId) ?? null
+            : null;
+          const activeOrdMode = propsRef.current.brigadeOrderMode;
+          const showSeaZonesOverlay =
+            selectedBrg?.branch === 'navy' ||
+            activeOrdMode === 'air_patrol' ||
+            activeOrdMode === 'air_strike' ||
+            (activeOrdMode === 'smart_move' && selectedBrg?.branch === 'air');
+
+          // 8-0. Clickable Maritime Operating Zones overlay when commanding Navy or Air Missions
+          if (showSeaZonesOverlay) {
+            ctx.save();
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            const hostileSeaIds = new Set(
+              milSnap.enemyFleets.filter((f) => !f.destroyed).map((f) => f.seaZoneId)
+            );
+            for (const zone of SEA_ZONES) {
+              const [zwx, zwy] = lonLatToWorld(zone.lon, zone.lat);
+              const zsx = toScreenX(zwx);
+              const zsy = toScreenY(zwy);
+              if (zsx < 10 || zsx > vp.width - 10 || zsy < 55 || zsy > vp.height - 20) continue;
+
+              const isHostileZone = hostileSeaIds.has(zone.id);
+              const isOrderActive = Boolean(activeOrdMode);
+              const radiusPx = Math.max(
+                14,
+                Math.min(44, zone.radiusDeg * 7.5 * Math.sqrt(Math.min(cam.zoom, 12)))
+              );
+              ctx.beginPath();
+              ctx.setLineDash([4, 4]);
+              ctx.arc(zsx, zsy, radiusPx, 0, Math.PI * 2);
+              ctx.fillStyle = isHostileZone
+                ? 'rgba(244, 63, 94, 0.16)'
+                : isOrderActive
+                  ? 'rgba(16, 185, 129, 0.14)'
+                  : 'rgba(56, 189, 248, 0.08)';
+              ctx.fill();
+              ctx.strokeStyle = isHostileZone
+                ? 'rgba(251, 113, 133, 0.72)'
+                : isOrderActive
+                  ? 'rgba(52, 211, 153, 0.65)'
+                  : 'rgba(96, 165, 250, 0.42)';
+              ctx.lineWidth = isOrderActive ? 1.3 : 1;
+              ctx.stroke();
+              ctx.setLineDash([]);
+
+              // Small nautical anchor dot + italic sea zone label
+              ctx.beginPath();
+              ctx.arc(zsx, zsy, 2.3, 0, Math.PI * 2);
+              ctx.fillStyle = isHostileZone ? '#fda4af' : '#7dd3fc';
+              ctx.fill();
+
+              ctx.font = 'italic 600 9px "Manrope", -apple-system, sans-serif';
+              ctx.strokeStyle = 'rgba(5, 12, 26, 0.88)';
+              ctx.lineWidth = 2.2;
+              ctx.strokeText(zone.name, zsx, zsy + 11);
+              ctx.fillStyle = isHostileZone
+                ? 'rgba(254, 205, 211, 0.95)'
+                : 'rgba(186, 230, 253, 0.92)';
+              ctx.fillText(zone.name, zsx, zsy + 11);
+            }
+            ctx.restore();
+          }
+
+          // 8A. Dashed march, naval sea routes, air transfers & active Air Patrol / Strike arcs
+          for (const brg of milSnap.brigades) {
+            if (brg.airMission) {
+              const [ax1, ay1] = lonLatToWorld(brg.lon, brg.lat);
+              const [ax2, ay2] = lonLatToWorld(brg.airMission.targetLon, brg.airMission.targetLat);
+              const sx1 = toScreenX(ax1);
+              const sy1 = toScreenY(ay1);
+              const sx2 = toScreenX(ax2);
+              const sy2 = toScreenY(ay2);
+              const ctrlX = (sx1 + sx2) * 0.5;
+              const ctrlY = Math.min(sy1, sy2) - Math.min(54, Math.hypot(sx2 - sx1, sy2 - sy1) * 0.28);
+
+              ctx.save();
+              ctx.beginPath();
+              ctx.setLineDash([5, 4]);
+              ctx.moveTo(sx1, sy1);
+              ctx.quadraticCurveTo(ctrlX, ctrlY, sx2, sy2);
+              ctx.strokeStyle =
+                brg.airMission.kind === 'airstrike'
+                  ? 'rgba(251, 191, 36, 0.92)'
+                  : 'rgba(56, 189, 248, 0.88)';
+              ctx.lineWidth = 2;
+              ctx.stroke();
+              ctx.setLineDash([]);
+
+              // Target airspace ring
+              ctx.beginPath();
+              ctx.arc(sx2, sy2, 13, 0, Math.PI * 2);
+              ctx.strokeStyle =
+                brg.airMission.kind === 'airstrike' ? '#fbbf24' : '#38bdf8';
+              ctx.lineWidth = 1.6;
+              ctx.stroke();
+
+              const label =
+                brg.airMission.kind === 'airstrike' ? 'HAVA TAARRUZU' : 'HAVA DEVRİYESİ';
+              const lw = 74;
+              drawRoundedRectPath(ctx, sx2 - lw * 0.5, sy2 - 26, lw, 14, 3.5);
+              ctx.fillStyle = 'rgba(7, 13, 25, 0.92)';
+              ctx.fill();
+              ctx.strokeStyle = brg.airMission.kind === 'airstrike' ? '#fbbf24' : '#38bdf8';
+              ctx.lineWidth = 0.9;
+              ctx.stroke();
+              ctx.font = '700 7.5px "JetBrains Mono", monospace';
+              ctx.fillStyle = brg.airMission.kind === 'airstrike' ? '#fef08a' : '#bae6fd';
+              ctx.textAlign = 'center';
+              ctx.textBaseline = 'middle';
+              ctx.fillText(label, sx2, sy2 - 19);
+              ctx.restore();
+            }
+
+            if (!brg.movement) continue;
+            const [curWx, curWy] = lonLatToWorld(brg.lon, brg.lat);
+            const [tgtWx, tgtWy] = lonLatToWorld(brg.movement.targetLon, brg.movement.targetLat);
+            const x1 = toScreenX(curWx);
+            const y1 = toScreenY(curWy);
+            const x2 = toScreenX(tgtWx);
+            const y2 = toScreenY(tgtWy);
+
+            const isAssault =
+              brg.movement.orderKind === 'assault' ||
+              brg.movement.orderKind === 'naval_assault';
+            const isSeaMove =
+              brg.movement.orderKind === 'naval_move' ||
+              brg.movement.orderKind === 'naval_assault' ||
+              Boolean(brg.movement.embarkedSeaTransit);
+            const strokeHex = isAssault
+              ? 'rgba(251, 113, 133, 0.94)'
+              : isSeaMove
+                ? 'rgba(96, 165, 250, 0.95)'
+                : 'rgba(56, 189, 248, 0.92)';
+            const headHex = isAssault ? '#fb7185' : isSeaMove ? '#60a5fa' : '#38bdf8';
+
+            ctx.save();
+            ctx.beginPath();
+            ctx.setLineDash(isSeaMove ? [7, 4] : [6, 4]);
+            ctx.moveTo(x1, y1);
+            ctx.lineTo(x2, y2);
+            ctx.strokeStyle = strokeHex;
+            ctx.lineWidth = isSeaMove ? 2.5 : 2.1;
+            ctx.stroke();
+            ctx.setLineDash([]);
+
+            // Arrowhead
+            const angle = Math.atan2(y2 - y1, x2 - x1);
+            ctx.beginPath();
+            ctx.moveTo(x2, y2);
+            ctx.lineTo(x2 - 9 * Math.cos(angle - 0.42), y2 - 9 * Math.sin(angle - 0.42));
+            ctx.lineTo(x2 - 9 * Math.cos(angle + 0.42), y2 - 9 * Math.sin(angle + 0.42));
+            ctx.closePath();
+            ctx.fillStyle = headHex;
+            ctx.fill();
+
+            // Remaining transit days chip at midpoint (+ sea embarkation indicator for overseas land marches)
+            const remDays = Math.max(1, brg.movement.totalDays - brg.movement.elapsedDays);
+            const chipText = brg.movement.embarkedSeaTransit
+              ? `DENİZ ${remDays}g`
+              : `${remDays}g`;
+            const chipW = brg.movement.embarkedSeaTransit ? 56 : 32;
+            const mx = (x1 + x2) * 0.5;
+            const my = (y1 + y2) * 0.5;
+            drawRoundedRectPath(ctx, mx - chipW * 0.5, my - 8, chipW, 16, 4);
+            ctx.fillStyle = 'rgba(7, 13, 25, 0.94)';
+            ctx.fill();
+            ctx.strokeStyle = headHex;
+            ctx.lineWidth = 1;
+            ctx.stroke();
+            ctx.font = '700 8.5px "JetBrains Mono", monospace';
+            ctx.fillStyle = '#f8fafc';
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.fillText(chipText, mx, my + 0.5);
+            ctx.restore();
+          }
+
+          // 8B. Friendly Brigade Tokens (Dynamic Zoom-Scaled Compact Badges + Clean Same-Province Grouping)
+          const scaleTier: 'micro' | 'compact' | 'detail' =
+            cam.zoom < 1.9 ? 'micro' : cam.zoom >= 4.5 ? 'detail' : 'compact';
+          const tokenHalfW = scaleTier === 'micro' ? 35 : scaleTier === 'detail' ? 42 : 38;
+          const tokenHalfH = scaleTier === 'micro' ? 9 : scaleTier === 'detail' ? 11 : 10;
+          const stackStepY = tokenHalfH * 2 + 2;
+          const onFlagLoaded = () => scheduleRenderRef.current();
+
+          // Group brigades stationed in the exact same province/port so they stack neatly without sprawling onto neighbors
+          const provinceGroups = new Map<string, BrigadeEntity[]>();
+          for (const brg of milSnap.brigades) {
+            const groupKey = brg.movement
+              ? `moving_${brg.id}`
+              : `${brg.provinceId}|${Math.round(brg.lon * 4)}|${Math.round(brg.lat * 4)}`;
+            const arr = provinceGroups.get(groupKey);
+            if (arr) {
+              arr.push(brg);
+            } else {
+              provinceGroups.set(groupKey, [brg]);
+            }
+          }
+
+          for (const group of provinceGroups.values()) {
+            // Put selected brigade first so it's always visible on top
+            group.sort((a, b) => {
+              if (a.id === selBrigadeId) return -1;
+              if (b.id === selBrigadeId) return 1;
+              return computeBrigadeStats(b).powerRating - computeBrigadeStats(a).powerRating;
+            });
+
+            const lead = group[0];
+            const [wx, wy] = lonLatToWorld(lead.lon, lead.lat);
+            const baseSx = toScreenX(wx);
+            const baseSy = toScreenY(wy);
+            if (baseSx < -60 || baseSx > vp.width + 60 || baseSy < 40 || baseSy > vp.height + 40) {
+              continue;
+            }
+
+            // At zoomed-out atlas scale (< 2.25), collapse multi-brigade stacks in the same province to a single compact badge with "+N"
+            if (cam.zoom < 2.25 && group.length > 1) {
+              let sx = baseSx;
+              let sy = baseSy;
+              const microOffsets: Array<[number, number]> = [
+                [0, 0],
+                [0, -stackStepY],
+                [0, stackStepY],
+                [tokenHalfW * 1.15, 0],
+                [-tokenHalfW * 1.15, 0],
+              ];
+              for (const [ox, oy] of microOffsets) {
+                const probe: ScreenRect = {
+                  x0: baseSx + ox - tokenHalfW,
+                  y0: baseSy + oy - tokenHalfH,
+                  x1: baseSx + ox + tokenHalfW,
+                  y1: baseSy + oy + tokenHalfH,
+                };
+                if (!placedTokenRects.some((r) => rectsOverlap(probe, r))) {
+                  sx = baseSx + ox;
+                  sy = baseSy + oy;
+                  break;
+                }
+              }
+              const rect = drawBrigadeMapToken(
+                ctx,
+                sx,
+                sy,
+                lead,
+                selBrigadeId === lead.id,
+                onFlagLoaded,
+                scaleTier,
+                group.length - 1
+              );
+              placedTokenRects.push(rect);
+              brigadeHitBoxesRef.current.push({ id: lead.id, rect });
+              continue;
+            }
+
+            // At mid & deep zoom, anchor neatly in a compact vertical stack slightly offset from province center label
+            const anchorOffsetY = cam.zoom >= 4.0 ? 15 : 0;
+            for (let idx = 0; idx < group.length; idx++) {
+              const brg = group[idx];
+              const desiredSx = baseSx;
+              const desiredSy = baseSy + anchorOffsetY + idx * stackStepY;
+              let sx = desiredSx;
+              let sy = desiredSy;
+
+              const probe0: ScreenRect = {
+                x0: desiredSx - tokenHalfW,
+                y0: desiredSy - tokenHalfH,
+                x1: desiredSx + tokenHalfW,
+                y1: desiredSy + tokenHalfH,
+              };
+              if (placedTokenRects.some((r) => rectsOverlap(probe0, r))) {
+                const tightOffsets: Array<[number, number]> = [
+                  [0, -stackStepY],
+                  [0, stackStepY],
+                  [0, stackStepY * 2],
+                  [tokenHalfW * 1.05, 0],
+                  [-tokenHalfW * 1.05, 0],
+                ];
+                for (const [ox, oy] of tightOffsets) {
+                  const p: ScreenRect = {
+                    x0: desiredSx + ox - tokenHalfW,
+                    y0: desiredSy + oy - tokenHalfH,
+                    x1: desiredSx + ox + tokenHalfW,
+                    y1: desiredSy + oy + tokenHalfH,
+                  };
+                  if (!placedTokenRects.some((r) => rectsOverlap(p, r))) {
+                    sx = desiredSx + ox;
+                    sy = desiredSy + oy;
+                    break;
+                  }
+                }
+              }
+
+              const rect = drawBrigadeMapToken(
+                ctx,
+                sx,
+                sy,
+                brg,
+                selBrigadeId === brg.id,
+                onFlagLoaded,
+                scaleTier,
+                0
+              );
+              placedTokenRects.push(rect);
+              brigadeHitBoxesRef.current.push({ id: brg.id, rect });
+            }
+          }
+
+          // 8B-2. Hostile Enemy Naval Fleets on Open Water (with their own flag + warship silhouette!)
+          for (const fleet of milSnap.enemyFleets) {
+            if (fleet.destroyed) continue;
+            const [wx, wy] = lonLatToWorld(fleet.lon, fleet.lat);
+            const sx = toScreenX(wx);
+            const sy = toScreenY(wy);
+            if (sx < -60 || sx > vp.width + 60 || sy < 40 || sy > vp.height + 40) continue;
+            const rect = drawEnemyFleetMapToken(ctx, sx, sy, fleet, onFlagLoaded);
+            placedTokenRects.push(rect);
+          }
+
+          // 8C. Live Active Battle Clash Bars (Land & Naval)
+          for (const battle of milSnap.battles) {
+            if (battle.status !== 'active') continue;
+            const [wx, wy] = lonLatToWorld(battle.lon, battle.lat);
+            const sx = toScreenX(wx);
+            const sy = toScreenY(wy);
+            if (sx < -50 || sx > vp.width + 50 || sy < 50 || sy > vp.height + 50) continue;
+            drawActiveBattleMarker(ctx, sx, sy, battle);
           }
         }
 
@@ -1026,6 +2293,10 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       selectedProvinceId,
       mapMode,
       diplomacyFocusIsoNumeric,
+      constructionModeTool,
+      selectedBrigadeId,
+      brigadeOrderMode,
+      playerCountry,
     ]);
 
     // Non-passive wheel listener for silky zoom without page scroll
@@ -1125,18 +2396,58 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         return;
       }
 
-      // Zero-lag Diplomacy hover tooltip (pure DOM ref mutation, 0 React re-renders!)
+      // Zero-lag hover tooltip (Diplomacy mode OR Map Construction mode)
       const {
         mapMode: activeMode,
         diplomacyFocusIsoNumeric: dipFocusIso,
+        constructionModeTool: buildTool,
+        playerCountry: pCountry,
+        economyStore: econStore,
         worldShapes: shapes,
         countryByIso: cByIso,
       } = propsRef.current;
 
-      if (activeMode !== 'diplomacy') return;
-
       const tooltipEl = hoverTooltipRef.current;
       if (!tooltipEl) return;
+
+      if (buildTool && pCountry && econStore) {
+        const [wx, wy] = screenToWorld(x, y, cameraRef.current, viewportRef.current);
+        const hitProv = pickAdmin1Province(wx, wy, admin1Ref.current, admin1IndexRef.current);
+        if (!hitProv || hitProv.countryIso3 !== pCountry.id) {
+          hideHoverTooltip();
+          return;
+        }
+        const clampedX = Math.min(Math.max(12, x + 16), Math.max(12, rect.width - 310));
+        const clampedY = Math.min(Math.max(66, y - 34), Math.max(66, rect.height - 44));
+        tooltipEl.style.transform = `translate3d(${Math.round(clampedX)}px, ${Math.round(clampedY)}px, 0)`;
+        tooltipEl.style.opacity = '1';
+
+        const cacheKey = `build|${buildTool}|${hitProv.id}`;
+        if (lastHoverIsoRef.current !== cacheKey) {
+          lastHoverIsoRef.current = cacheKey;
+          const mgmt = econStore.getManagementSnapshot();
+          const endowments = getCountrySupplyEndowments(pCountry);
+          const prof = getAdmin1ConstructionProfile(pCountry.id, hitProv.name, endowments);
+          const qHere = mgmt.constructionQueue.filter((j) => j.admin1Key === prof.normKey).length;
+          const used = prof.baseUsedSlots + (mgmt.admin1ExtraSlots[prof.normKey] ?? 0) + qHere;
+          const elig = evaluateMapBuildEligibility(pCountry, hitProv.name, buildTool, used, endowments);
+          if (hoverDotRef.current) {
+            hoverDotRef.current.style.backgroundColor = elig.eligible ? '#10b981' : '#f43f5e';
+          }
+          if (hoverNameRef.current) {
+            hoverNameRef.current.textContent = `${hitProv.name} [${used}/${prof.maxSlots}]`;
+          }
+          if (hoverStatusRef.current) {
+            hoverStatusRef.current.textContent = elig.eligible
+              ? `${prof.coastal ? 'Kıyı · ' : ''}İnşa Edilebilir (${elig.effectiveBuildDays}g)`
+              : elig.reason ?? 'Uygun Değil';
+            hoverStatusRef.current.style.color = elig.eligible ? '#86efac' : '#fda4af';
+          }
+        }
+        return;
+      }
+
+      if (activeMode !== 'diplomacy') return;
 
       const [wx, wy] = screenToWorld(x, y, cameraRef.current, viewportRef.current);
       const hitShape = pickWorldCountryShape(wx, wy, shapes);
@@ -1155,7 +2466,16 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         lastHoverIsoRef.current = cacheKey;
         const playable = cByIso.get(hitShape.isoNumeric);
         const displayName = playable?.name ?? formatTurkishTitleCase(hitShape.turkishName);
-        const rel = getDiplomaticRelation(dipFocusIso, hitShape.isoNumeric);
+        const { diplomacyStore: dipStore, militaryStore: milStore, playerCountryIsoNumeric: pIsoNum } =
+          propsRef.current;
+        const isAtWar = Boolean(
+          playable &&
+            milStore?.getSnapshot().wars.some((w) => w.enemyCountryId === playable.id)
+        );
+        const rel =
+          dipStore && pIsoNum && dipFocusIso === pIsoNum
+            ? dipStore.getLiveRelationByIsoNumeric(hitShape.isoNumeric, isAtWar)
+            : getDiplomaticRelation(dipFocusIso, hitShape.isoNumeric);
 
         if (hoverDotRef.current) {
           hoverDotRef.current.style.backgroundColor = rel.color;
@@ -1203,27 +2523,132 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
         worldShapes: shapes,
         countryById: cById,
         countryByIso: cByIso,
+        constructionModeTool: buildTool,
+        onConstructionProvinceClick: emitBuildClick,
+        brigadeOrderMode: activeOrderMode,
+        onSelectBrigade: emitSelectBrigade,
+        onDoubleClickBrigade: emitDoubleClickBrigade,
+        onBrigadeMapTarget: emitBrigadeTarget,
         onSelectEntity: emitSelect,
+        diplomacyStore: dipStore,
       } = propsRef.current;
 
       const provOpacity = getProvinceOpacity(cam.zoom);
       const admin1List = admin1Ref.current;
       const admin1Index = admin1IndexRef.current;
 
-      // 1. If zoomed into province level, pick Admin-1 province first
+      // 0A. If Map Construction Mode is active, route clicks directly to Admin-1 province builder!
+      if (buildTool && emitBuildClick && admin1List.length > 0) {
+        const hitProv = pickAdmin1Province(wx, wy, admin1List, admin1Index);
+        if (hitProv) {
+          const ownerIso3 = dipStore
+            ? dipStore.getProvinceOwner(hitProv.id, hitProv.countryIso3)
+            : hitProv.countryIso3;
+          emitBuildClick({
+            id: hitProv.id,
+            name: hitProv.name,
+            countryIso3: ownerIso3,
+            lon: hitProv.lon,
+            lat: hitProv.lat,
+          });
+        }
+        return;
+      }
+
+      // 0B. If Brigade Move/Attack/Air Mission Mode is active, route land OR open sea clicks cleanly!
+      if (activeOrderMode && emitBrigadeTarget) {
+        const [clickLon, clickLat] = worldToLonLat(wx, wy);
+        const hitShape = pickWorldCountryShape(wx, wy, shapes);
+        const clickedWater = hitShape === null || isWaterLonLat(clickLon, clickLat);
+
+        if (clickedWater) {
+          const seaZone = findNearestSeaZone(clickLon, clickLat);
+          emitBrigadeTarget({
+            provinceId: seaZone.id,
+            seaZoneId: seaZone.id,
+            provinceName: seaZone.name,
+            countryIso3: 'SEA',
+            lon: clickLon,
+            lat: clickLat,
+            isWater: true,
+          });
+          return;
+        }
+
+        const hitProv =
+          admin1List.length > 0
+            ? pickAdmin1Province(wx, wy, admin1List, admin1Index)
+            : null;
+        if (hitProv) {
+          const ownerIso3 = dipStore
+            ? dipStore.getProvinceOwner(hitProv.id, hitProv.countryIso3)
+            : hitProv.countryIso3;
+          emitBrigadeTarget({
+            provinceId: hitProv.id,
+            provinceName: hitProv.name,
+            countryIso3: ownerIso3,
+            lon: hitProv.lon,
+            lat: hitProv.lat,
+            isWater: false,
+          });
+          return;
+        }
+        if (hitShape) {
+          const playable =
+            cByIso.get(hitShape.isoNumeric) ?? resolveCountryByMapShape(hitShape, countries);
+          emitBrigadeTarget({
+            provinceName: playable.name,
+            countryIso3: playable.id,
+            lon: clickLon,
+            lat: clickLat,
+            isWater: false,
+          });
+          return;
+        }
+      }
+
+      // 0C. Check interactive AoH3 Brigade Tokens FIRST (tight core rect only; supports single & double-click!)
+      if (emitSelectBrigade && brigadeHitBoxesRef.current.length > 0) {
+        for (let i = brigadeHitBoxesRef.current.length - 1; i >= 0; i--) {
+          const box = brigadeHitBoxesRef.current[i];
+          if (
+            clickX >= box.rect.x0 &&
+            clickX <= box.rect.x1 &&
+            clickY >= box.rect.y0 &&
+            clickY <= box.rect.y1
+          ) {
+            const now = performance.now();
+            const prev = lastBrigadeClickRef.current;
+            if (prev && prev.id === box.id && now - prev.time < 380 && emitDoubleClickBrigade) {
+              lastBrigadeClickRef.current = null;
+              emitDoubleClickBrigade(box.id);
+            } else {
+              lastBrigadeClickRef.current = { id: box.id, time: now };
+              emitSelectBrigade(box.id);
+            }
+            return;
+          }
+        }
+      }
+
+      // 1. If zoomed into province level, pick Admin-1 province first (respecting permanent annexations!)
       if (provOpacity > 0.1 && admin1List.length > 0) {
         const hitProv = pickAdmin1Province(wx, wy, admin1List, admin1Index);
         if (hitProv) {
+          const ownerIso3 = dipStore
+            ? dipStore.getProvinceOwner(hitProv.id, hitProv.countryIso3)
+            : hitProv.countryIso3;
           const hitShape = pickWorldCountryShape(wx, wy, shapes);
           const matchedCountry =
+            cById.get(ownerIso3) ??
             cById.get(hitProv.countryIso3) ??
             (hitShape ? cByIso.get(hitShape.isoNumeric) : undefined) ??
             createFallbackCountry({
-              id: hitProv.countryIso3,
+              id: ownerIso3,
               iso2: hitProv.countryIso2,
-              isoNumeric: hitShape?.isoNumeric ?? hitProv.countryIso3,
+              isoNumeric: hitShape?.isoNumeric ?? ownerIso3,
               name: hitProv.countryName,
-              color: hitShape?.baseColor ?? resolveAdmin1BaseColor(hitProv.countryIso3),
+              color: hitShape?.baseColor ?? resolveAdmin1BaseColor(ownerIso3),
               lon: hitProv.lon,
               lat: hitProv.lat,
             });
@@ -1233,7 +2658,7 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
             province: {
               id: hitProv.id,
               name: hitProv.name,
-              countryIso3: hitProv.countryIso3,
+              countryIso3: ownerIso3,
               lon: hitProv.lon,
               lat: hitProv.lat,
             },
@@ -1245,22 +2670,10 @@ const WorldMapCanvasInner = forwardRef<WorldMapHandle, WorldMapCanvasProps>(
       // 2. Otherwise pick World Country Shape
       const hitShape = pickWorldCountryShape(wx, wy, shapes);
       if (hitShape) {
-        const playable = cByIso.get(hitShape.isoNumeric);
-        if (playable) {
-          emitSelect({ country: playable, province: null });
-          return;
-        }
-        const [lon, lat] = worldToLonLat(hitShape.labelX, hitShape.labelY);
-        const fallback = createFallbackCountry({
-          id: `ISO_${hitShape.isoNumeric}`,
-          iso2: '',
-          isoNumeric: hitShape.isoNumeric,
-          name: formatTurkishTitleCase(hitShape.turkishName),
-          color: hitShape.baseColor,
-          lon,
-          lat,
-        });
-        emitSelect({ country: fallback, province: null });
+        const playable =
+          cByIso.get(hitShape.isoNumeric) ??
+          resolveCountryByMapShape(hitShape, countries);
+        emitSelect({ country: playable, province: null });
         return;
       }
 

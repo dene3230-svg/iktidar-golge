@@ -1,5 +1,7 @@
 import { warmImageBatch } from '../services/imageCache';
 import type { CityData, CountryData } from '../types/game';
+import { hydrateAllWorldCountries } from './worldCountryCatalog';
+import { getWorldCountryShapes } from './worldGeometry';
 
 interface CountriesPayload {
   schemaVersion?: number;
@@ -20,7 +22,9 @@ let cachedWorldData: WorldDataBundle | null = null;
 let pendingPromise: Promise<WorldDataBundle> | null = null;
 
 /**
- * Loads the preserved 2026 countries & cities datasets from `/live-data/` once and caches them in memory.
+ * Loads the preserved 2026 countries & cities datasets from `/live-data/` once,
+ * then hydrates ALL remaining world countries from `world-atlas/countries-50m.json`
+ * so every nation on the globe is selectable, playable, and populated.
  */
 export function loadWorldData(): Promise<WorldDataBundle> {
   if (cachedWorldData) return Promise.resolve(cachedWorldData);
@@ -41,7 +45,8 @@ export function loadWorldData(): Promise<WorldDataBundle> {
       citiesRes.json(),
     ])) as [CountriesPayload, CitiesPayload];
 
-    const countries = Array.isArray(countriesJson.countries) ? countriesJson.countries : [];
+    const rawCountries = Array.isArray(countriesJson.countries) ? countriesJson.countries : [];
+    const countries = hydrateAllWorldCountries(rawCountries, getWorldCountryShapes());
     const cities = Array.isArray(citiesJson.cities) ? citiesJson.cities : [];
 
     // Warm leader portraits quietly in background so switching countries feels instant

@@ -1,4 +1,5 @@
 import type { CountryData } from '../types/game';
+import { generateUniversalGovernanceProfile, MAJOR_DEEP_PROFILES } from './countryDataGenerator';
 
 export type PartyRole = 'ruling' | 'alliance' | 'main-opposition' | 'opposition' | 'other';
 
@@ -1499,15 +1500,37 @@ function buildDynamicGovernanceProfile(country: CountryData): GovernanceProfile 
 
 /** Returns complete 2026 Governance, Parliament & Cabinet profile for ANY country */
 export function getGovernanceProfile(country: CountryData): GovernanceProfile {
+  if (country.id === 'TUR') {
+    const turPreset = MAJOR_GOVERNANCE_PROFILES.TUR;
+    if (turPreset) {
+      return {
+        ...turPreset,
+        cabinet: turPreset.cabinet.map((m) => ({ ...m })),
+      };
+    }
+  }
+  if (MAJOR_DEEP_PROFILES[country.id]) {
+    const universal = generateUniversalGovernanceProfile(country);
+    const legacy = MAJOR_GOVERNANCE_PROFILES[country.id];
+    if (legacy) {
+      // Preserve any real Wikipedia minister portraits from legacy preset when category matches
+      for (const m of universal.cabinet) {
+        const match = legacy.cabinet.find((lm) => lm.category === m.category && lm.portraitUrl);
+        if (match?.portraitUrl && !m.portraitUrl) {
+          m.portraitUrl = match.portraitUrl;
+        }
+      }
+    }
+    return universal;
+  }
   const preset = MAJOR_GOVERNANCE_PROFILES[country.id];
   if (preset) {
-    // Return deep-cloned cabinet arrays so user edits never mutate module defaults
     return {
       ...preset,
       cabinet: preset.cabinet.map((m) => ({ ...m })),
     };
   }
-  return buildDynamicGovernanceProfile(country);
+  return generateUniversalGovernanceProfile(country);
 }
 
 /** Computes ruling coalition seat sum (ruling + alliance) */

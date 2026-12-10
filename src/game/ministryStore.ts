@@ -2,28 +2,29 @@ import type { CountryData, StrategicResourceId } from '../types/game';
 import type { MinisterEffect } from './governanceData';
 import {
   getCountryMinistries,
-  getUpgradeTierForLevel,
-  MAX_INSTITUTION_LEVEL,
   POLICY_COOLDOWN_DAYS,
-  type InstitutionDef,
   type MinistryDefinition,
   type MinistryKey,
   type MinistryPolicyDef,
   type ModifierPayload,
+  type ProjectDef,
 } from './ministryData';
 
-export const MINISTRIES_STORAGE_KEY = 'iktidar_golge_ministries_v1';
+export const MINISTRIES_STORAGE_KEY = 'iktidar_golge_ministries_v2';
 
-export interface InstitutionProgress {
-  level: number;
-  upgradeRemainingDays: number;
-  upgradeTotalDays: number;
+export type ProjectStatus = 'idle' | 'active' | 'completed';
+
+export interface ProjectRuntimeState {
+  status: ProjectStatus;
+  remainingDays: number;
+  totalDays: number;
 }
 
 export interface MinistryRuntimeState {
   selectedPolicyId: string;
   cooldownDays: number;
-  institutions: Record<string, InstitutionProgress>;
+  /** Runtime progress keyed by ProjectDef.id */
+  projects: Record<string, ProjectRuntimeState>;
 }
 
 export interface MinistryModifiers {
@@ -36,30 +37,39 @@ export interface MinistryModifiers {
   militaryOutputPct: number;
   manpowerPct: number;
   resourcePct: Record<StrategicResourceId, number>;
+  resourceFlat: Record<StrategicResourceId, number>;
 }
 
 export interface LiveMinisterCabinetOverlay {
   activePolicyName: string;
   effects: MinisterEffect[];
   summary: string;
-  upgradedInstitutionsCount: number;
+  completedProjectsCount: number;
 }
 
 export interface MinistryStoreSnapshot {
   countryId: string;
   definitions: MinistryDefinition[];
   states: Record<MinistryKey, MinistryRuntimeState>;
-  /** Net modifiers relative to starting default balanced policies */
+  /** Net modifiers relative to starting default balanced policies + all completed national projects */
   modifiers: MinistryModifiers;
   /** Keyed by CabinetMinisterData.id for direct O(1) lookup in GovernancePanel */
   cabinetOverlays: Record<string, LiveMinisterCabinetOverlay>;
-  /** Number of active institutional reforms currently in progress */
-  activeReformsCount: number;
+  /** Number of strategic national projects currently under execution */
+  activeProjectsCount: number;
+  /** Number of strategic national projects completed */
+  completedProjectsCount: number;
 }
 
 export interface ActionResult {
   ok: boolean;
-  reason?: 'already-active' | 'cooldown' | 'max-level' | 'upgrading' | 'insufficient-pp' | 'insufficient-treasury' | 'not-found';
+  reason?:
+    | 'already-active'
+    | 'already-completed'
+    | 'cooldown'
+    | 'insufficient-pp'
+    | 'insufficient-treasury'
+    | 'not-found';
   missingPP?: number;
   missingTreasury?: number;
 }
@@ -75,6 +85,13 @@ export function createZeroModifiers(): MinistryModifiers {
     militaryOutputPct: 0,
     manpowerPct: 0,
     resourcePct: {
+      oil: 0,
+      concrete: 0,
+      timber: 0,
+      steel: 0,
+      rare_earth: 0,
+    },
+    resourceFlat: {
       oil: 0,
       concrete: 0,
       timber: 0,
@@ -100,10 +117,27 @@ function addModifierPayload(target: MinistryModifiers, payload: ModifierPayload,
       }
     }
   }
+  if (payload.resourceFlat) {
+    for (const [resId, flat] of Object.entries(payload.resourceFlat)) {
+      if (typeof flat === 'number') {
+        target.resourceFlat[resId as StrategicResourceId] += flat * scale;
+      }
+    }
+  }
 }
 
 function round2(n: number): number {
   return Math.round(n * 100) / 100;
+}
+
+function listMinistryProjects(def: MinistryDefinition): ProjectDef[] {
+  const list: ProjectDef[] = [];
+  for (const inst of def.institutions) {
+    for (const proj of inst.projects) {
+      list.push(proj);
+    }
+  }
+  return list;
 }
 
 export function createDefaultMinistryStates(
@@ -111,18 +145,18 @@ export function createDefaultMinistryStates(
 ): Record<MinistryKey, MinistryRuntimeState> {
   const result = {} as Record<MinistryKey, MinistryRuntimeState>;
   for (const def of definitions) {
-    const institutions: Record<string, InstitutionProgress> = {};
-    for (const inst of def.institutions) {
-      institutions[inst.id] = {
-        level: 1,
-        upgradeRemainingDays: 0,
-        upgradeTotalDays: 0,
+    const projects: Record<string, ProjectRuntimeState> = {};
+    for (const proj of listMinistryProjects(def)) {
+      projects[proj.id] = {
+        status: 'idle',
+        remainingDays: 0,
+        totalDays: proj.durationDays,
       };
     }
     result[def.key] = {
       selectedPolicyId: def.defaultPolicyId,
       cooldownDays: 0,
-      institutions,
+      projects,
     };
   }
   return result;
@@ -145,11 +179,10 @@ export function computeNetMinistryModifiers(
       def.policies.find((p) => p.id === runtime?.selectedPolicyId) ?? defaultPolicy;
     addModifierPayload(current, activePolicy.modifiers, 1);
 
-    for (const inst of def.institutions) {
-      const prog = runtime?.institutions[inst.id];
-      const bonusLevels = Math.max(0, (prog?.level ?? 1) - 1);
-      if (bonusLevels > 0) {
-        addModifierPayload(current, inst.perLevelModifiers, bonusLevels);
+    for (const proj of listMinistryProjects(def)) {
+      const pState = runtime?.projects[proj.id];
+      if (pState?.status === 'completed') {
+        addModifierPayload(current, proj.modifiers, 1);
       }
     }
   }
@@ -170,6 +203,13 @@ export function computeNetMinistryModifiers(
       steel: round2(current.resourcePct.steel - baseline.resourcePct.steel),
       rare_earth: round2(current.resourcePct.rare_earth - baseline.resourcePct.rare_earth),
     },
+    resourceFlat: {
+      oil: round2(current.resourceFlat.oil - baseline.resourceFlat.oil),
+      concrete: round2(current.resourceFlat.concrete - baseline.resourceFlat.concrete),
+      timber: round2(current.resourceFlat.timber - baseline.resourceFlat.timber),
+      steel: round2(current.resourceFlat.steel - baseline.resourceFlat.steel),
+      rare_earth: round2(current.resourceFlat.rare_earth - baseline.resourceFlat.rare_earth),
+    },
   };
 }
 
@@ -187,50 +227,49 @@ export function computeCabinetOverlays(
       def.policies[0];
 
     const effects: MinisterEffect[] = [...activePolicy.effects];
-    const upgradedNames: string[] = [];
+    const completedNames: string[] = [];
 
-    for (const inst of def.institutions) {
-      const lvl = runtime?.institutions[inst.id]?.level ?? 1;
-      if (lvl > 1) {
-        upgradedNames.push(`${inst.shortName} Sv.${lvl}`);
-        effects.push({
-          label: `${inst.perLevelPositiveLabel(lvl)} (${inst.shortName} Sv.${lvl})`,
-          kind: 'positive',
-        });
+    for (const proj of listMinistryProjects(def)) {
+      if (runtime?.projects[proj.id]?.status === 'completed') {
+        completedNames.push(proj.name);
+        for (const eff of proj.effects) {
+          effects.push(eff);
+        }
       }
     }
 
     const summary =
-      upgradedNames.length > 0
-        ? `Aktif politika: ${activePolicy.name}. Geliştirilen kurumlar: ${upgradedNames.join(', ')}.`
+      completedNames.length > 0
+        ? `Aktif politika: ${activePolicy.name}. Tamamlanan ulusal projeler: ${completedNames.join(', ')}.`
         : `Aktif politika: ${activePolicy.name} — ${activePolicy.description}`;
 
     overlays[def.ministerId] = {
       activePolicyName: activePolicy.name,
       effects,
       summary,
-      upgradedInstitutionsCount: upgradedNames.length,
+      completedProjectsCount: completedNames.length,
     };
   }
 
   return overlays;
 }
 
-function countActiveReforms(
+function countProjectStats(
   definitions: MinistryDefinition[],
   states: Record<MinistryKey, MinistryRuntimeState>
-): number {
-  let count = 0;
+): { active: number; completed: number } {
+  let active = 0;
+  let completed = 0;
   for (const def of definitions) {
     const runtime = states[def.key];
     if (!runtime) continue;
-    for (const inst of def.institutions) {
-      if ((runtime.institutions[inst.id]?.upgradeRemainingDays ?? 0) > 0) {
-        count += 1;
-      }
+    for (const proj of listMinistryProjects(def)) {
+      const st = runtime.projects[proj.id]?.status;
+      if (st === 'active') active += 1;
+      else if (st === 'completed') completed += 1;
     }
   }
-  return count;
+  return { active, completed };
 }
 
 function buildSnapshot(
@@ -238,13 +277,15 @@ function buildSnapshot(
   definitions: MinistryDefinition[],
   states: Record<MinistryKey, MinistryRuntimeState>
 ): MinistryStoreSnapshot {
+  const stats = countProjectStats(definitions, states);
   return {
     countryId,
     definitions,
     states,
     modifiers: computeNetMinistryModifiers(definitions, states),
     cabinetOverlays: computeCabinetOverlays(definitions, states),
-    activeReformsCount: countActiveReforms(definitions, states),
+    activeProjectsCount: stats.active,
+    completedProjectsCount: stats.completed,
   };
 }
 
@@ -274,30 +315,30 @@ function loadPersistedStates(
           ? Math.max(0, Math.min(POLICY_COOLDOWN_DAYS, Math.floor(savedMin.cooldownDays)))
           : 0;
 
-      const institutions: Record<string, InstitutionProgress> = {};
-      for (const inst of def.institutions) {
-        const savedInst = savedMin.institutions?.[inst.id];
-        const level =
-          typeof savedInst?.level === 'number' && Number.isFinite(savedInst.level)
-            ? Math.max(1, Math.min(MAX_INSTITUTION_LEVEL, Math.floor(savedInst.level)))
-            : 1;
-        const upgradeRemainingDays =
-          level < MAX_INSTITUTION_LEVEL &&
-          typeof savedInst?.upgradeRemainingDays === 'number' &&
-          savedInst.upgradeRemainingDays > 0
-            ? Math.floor(savedInst.upgradeRemainingDays)
-            : 0;
-        const upgradeTotalDays =
-          upgradeRemainingDays > 0 && typeof savedInst?.upgradeTotalDays === 'number'
-            ? Math.max(upgradeRemainingDays, Math.floor(savedInst.upgradeTotalDays))
-            : 0;
-        institutions[inst.id] = { level, upgradeRemainingDays, upgradeTotalDays };
+      const projects: Record<string, ProjectRuntimeState> = {};
+      for (const proj of listMinistryProjects(def)) {
+        const savedProj = savedMin.projects?.[proj.id];
+        if (savedProj?.status === 'completed') {
+          projects[proj.id] = { status: 'completed', remainingDays: 0, totalDays: proj.durationDays };
+        } else if (
+          savedProj?.status === 'active' &&
+          typeof savedProj.remainingDays === 'number' &&
+          savedProj.remainingDays > 0
+        ) {
+          projects[proj.id] = {
+            status: 'active',
+            remainingDays: Math.min(proj.durationDays, Math.floor(savedProj.remainingDays)),
+            totalDays: proj.durationDays,
+          };
+        } else {
+          projects[proj.id] = { status: 'idle', remainingDays: 0, totalDays: proj.durationDays };
+        }
       }
 
       defaults[def.key] = {
         selectedPolicyId: validPolicy,
         cooldownDays,
-        institutions,
+        projects,
       };
     }
     return defaults;
@@ -328,8 +369,8 @@ export interface ResourceSpender {
 }
 
 /**
- * External zero-lag store for Ministries, Strategic Policies (30-day cooldown),
- * and State Institution Upgrades (Levels 1-5 with multi-day reforms).
+ * External zero-lag store for all 16 Ministries, Strategic Policies (60-95 PP + 30-day cooldown),
+ * and Concrete Real-World National Projects (PP + Treasury + Multi-day execution).
  * Synchronizes directly with EconomyStore (TopHUD) and GovernancePanel (Cabinet).
  */
 export class MinistryStore {
@@ -399,8 +440,8 @@ export class MinistryStore {
   }
 
   /**
-   * Advances ministry policy cooldowns and institutional reform timers by 1 in-game day.
-   * Only emits if at least one cooldown or reform timer changed (0 wasted React renders when idle!).
+   * Advances policy cooldowns and active strategic project timelines by 1 in-game day.
+   * Zero React renders when idle.
    */
   tickDay(): void {
     const prev = this.snapshot;
@@ -416,24 +457,25 @@ export class MinistryStore {
         minChanged = true;
       }
 
-      let nextInstitutions = runtime.institutions;
-      for (const inst of def.institutions) {
-        const prog = runtime.institutions[inst.id];
-        if (prog && prog.upgradeRemainingDays > 0) {
-          if (nextInstitutions === runtime.institutions) {
-            nextInstitutions = { ...runtime.institutions };
+      let nextProjects = runtime.projects;
+      for (const proj of listMinistryProjects(def)) {
+        const pState = runtime.projects[proj.id];
+        if (pState && pState.status === 'active' && pState.remainingDays > 0) {
+          if (nextProjects === runtime.projects) {
+            nextProjects = { ...runtime.projects };
           }
-          const remaining = prog.upgradeRemainingDays - 1;
+          const remaining = pState.remainingDays - 1;
           if (remaining <= 0) {
-            nextInstitutions[inst.id] = {
-              level: Math.min(MAX_INSTITUTION_LEVEL, prog.level + 1),
-              upgradeRemainingDays: 0,
-              upgradeTotalDays: 0,
+            nextProjects[proj.id] = {
+              status: 'completed',
+              remainingDays: 0,
+              totalDays: proj.durationDays,
             };
           } else {
-            nextInstitutions[inst.id] = {
-              ...prog,
-              upgradeRemainingDays: remaining,
+            nextProjects[proj.id] = {
+              status: 'active',
+              remainingDays: remaining,
+              totalDays: proj.durationDays,
             };
           }
           minChanged = true;
@@ -444,7 +486,7 @@ export class MinistryStore {
         nextStates[def.key] = {
           ...runtime,
           cooldownDays: nextCooldown,
-          institutions: nextInstitutions,
+          projects: nextProjects,
         };
         changed = true;
       }
@@ -456,8 +498,7 @@ export class MinistryStore {
   }
 
   /**
-   * Switches a ministry's strategic policy if not on cooldown and PP is sufficient.
-   * Deducts PP immediately and starts a 30-day bureaucratic cooldown.
+   * Switches a ministry's strategic policy (60 - 95 PP) and starts a 30-day bureaucratic cooldown.
    */
   changePolicy(ministryKey: MinistryKey, policyId: string): ActionResult {
     const prev = this.snapshot;
@@ -505,45 +546,43 @@ export class MinistryStore {
   }
 
   /**
-   * Starts a multi-day institutional capacity reform (Level 1->5).
-   * Requires escalating Political Power (50 -> 95 -> 160 -> 250 PP) + Treasury support ($).
+   * Launches a concrete real-world national project under a ministry institution.
+   * Immediately deducts Political Power (PP) and Treasury ($) and starts the live daily progress timer.
    */
-  upgradeInstitution(ministryKey: MinistryKey, institutionId: string): ActionResult {
+  startProject(ministryKey: MinistryKey, projectId: string): ActionResult {
     const prev = this.snapshot;
     const def = prev.definitions.find((d) => d.key === ministryKey);
     const runtime = prev.states[ministryKey];
     if (!def || !runtime) return { ok: false, reason: 'not-found' };
 
-    const instDef: InstitutionDef | undefined = def.institutions.find((i) => i.id === institutionId);
-    const prog = runtime.institutions[institutionId];
-    if (!instDef || !prog) return { ok: false, reason: 'not-found' };
+    const projDef = listMinistryProjects(def).find((p) => p.id === projectId);
+    const pState = runtime.projects[projectId];
+    if (!projDef || !pState) return { ok: false, reason: 'not-found' };
 
-    if (prog.upgradeRemainingDays > 0) {
-      return { ok: false, reason: 'upgrading' };
+    if (pState.status === 'active') {
+      return { ok: false, reason: 'already-active' };
     }
-
-    const tier = getUpgradeTierForLevel(prog.level);
-    if (!tier) {
-      return { ok: false, reason: 'max-level' };
+    if (pState.status === 'completed') {
+      return { ok: false, reason: 'already-completed' };
     }
 
     if (this.spender) {
       const avail = this.spender.getAvailableResources();
-      if (avail.politicalPower < tier.ppCost) {
+      if (avail.politicalPower < projDef.ppCost) {
         return {
           ok: false,
           reason: 'insufficient-pp',
-          missingPP: Math.ceil(tier.ppCost - avail.politicalPower),
+          missingPP: Math.ceil(projDef.ppCost - avail.politicalPower),
         };
       }
-      if (avail.treasury < tier.treasuryCost) {
+      if (avail.treasury < projDef.treasuryCost) {
         return {
           ok: false,
           reason: 'insufficient-treasury',
-          missingTreasury: Math.ceil(tier.treasuryCost - avail.treasury),
+          missingTreasury: Math.ceil(projDef.treasuryCost - avail.treasury),
         };
       }
-      const spent = this.spender.spendResources(tier.ppCost, tier.treasuryCost);
+      const spent = this.spender.spendResources(projDef.ppCost, projDef.treasuryCost);
       if (!spent) {
         return { ok: false, reason: 'insufficient-pp' };
       }
@@ -553,12 +592,12 @@ export class MinistryStore {
       ...prev.states,
       [ministryKey]: {
         ...runtime,
-        institutions: {
-          ...runtime.institutions,
-          [institutionId]: {
-            ...prog,
-            upgradeRemainingDays: tier.durationDays,
-            upgradeTotalDays: tier.durationDays,
+        projects: {
+          ...runtime.projects,
+          [projectId]: {
+            status: 'active',
+            remainingDays: projDef.durationDays,
+            totalDays: projDef.durationDays,
           },
         },
       },

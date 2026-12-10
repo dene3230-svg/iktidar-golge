@@ -25,7 +25,7 @@ export interface VisibleCityMarker {
 export const WORLD_WIDTH = 2400;
 export const WORLD_HEIGHT = 1200;
 export const MIN_ZOOM = 0.95;
-export const MAX_ZOOM = 14.0;
+export const MAX_ZOOM = 45.0;
 
 /** Zoom thresholds for dynamic Zoom Culling & Province Subdivision */
 export const ZOOM_TIER_2_START = 1.8;
@@ -44,6 +44,12 @@ export function lonLatToWorld(lon: number, lat: number): [number, number] {
   const x = ((lon + 180) / 360) * WORLD_WIDTH;
   const y = ((78 - clampedLat) / (78 - -56)) * WORLD_HEIGHT;
   return [x, y];
+}
+
+export function worldToLonLat(wx: number, wy: number): [number, number] {
+  const lon = (wx / WORLD_WIDTH) * 360 - 180;
+  const lat = 78 - (wy / WORLD_HEIGHT) * (78 - -56);
+  return [lon, Math.max(-56, Math.min(78, lat))];
 }
 
 export function worldToScreen(
